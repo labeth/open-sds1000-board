@@ -250,7 +250,7 @@ requirements:
   category: functional
   appliesTo:
   - FU-BRD-ANALOG
-  notes: The front-end half of the DL+'s REQ-SDS-293; each scope plans the mode and merges the samples itself.
+  notes: The front-end half of the one-channel mode, REQ-SDS-293 in both scopes (500 MS/s on the DL+, 1 GS/s on the CML+); each scope plans the mode and merges the samples itself.
   verificationMethods:
   - test
   verificationCriteria: The analog tests check the relay word's routing bits for each channel, the other path following

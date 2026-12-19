@@ -4,11 +4,12 @@ package analog
 
 import "testing"
 
-// The one-channel 500 MS/s mode's relay word (spec 06 section 5): bit 7 of
-// both channel bytes set for C1, clear for C2, the other path at the shown
-// channel's detent and gain; its offset DAC mirrors the shown channel's
-// volts while the mode lasts, a request of its own waits for the mode's
-// end, and the end restores its own path. Nothing is written twice.
+// The one-channel mode's relay word (DL+ spec 06 section 5, CML+ spec 06
+// section 3): bit 7 of both channel bytes set for C1, clear for C2, the
+// other path at the shown channel's detent and gain; its offset DAC mirrors
+// the shown channel's volts while the mode lasts, a request of its own
+// waits for the mode's end, and the end restores its own path. Nothing is
+// written twice.
 // TRLC-LINKS: REQ-BRD-014
 func TestQuadRelayAndMirror(t *testing.T) {
 	tr := &fakeTr{}

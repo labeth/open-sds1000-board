@@ -109,7 +109,8 @@ type FrontEnd struct {
 	emitted bool    // seed-don't-emit: leave the inherited analog range alone
 	dirty   bool    // a relay or gain write waits for Flush
 	vdivDue [2]bool // a channel's detent changed since the last Flush
-	// quad is the one-channel 500 MS/s mode on channel quadCh (SetQuad);
+	// quad is the one-channel mode on channel quadCh (SetQuad): both converter
+	// paths sample it (500 MS/s on the DL+, 1 GS/s on the CML+);
 	// quadDue: it changed since the last Flush.
 	quad, quadDue bool
 	quadCh        int
@@ -438,9 +439,10 @@ func (f *FrontEnd) pathDetents() (idx [2]int, bwl [2]bool) {
 	return idx, bwl
 }
 
-// SetQuad sets the one-channel 500 MS/s mode (spec 03 section 1) on channel
-// ch, or off: the relay word routes ch to the other channel's converters
-// (spec 06 section 5), whose path then takes ch's detent, bandwidth limit,
+// SetQuad sets the one-channel mode (DL+ spec 03 section 1, CML+ spec 04
+// section 4.1) on channel ch, or off: the relay word routes ch to the other
+// channel's converters (DL+ spec 06 section 5, CML+ spec 06 section 3),
+// whose path then takes ch's detent, bandwidth limit,
 // gain and input-referred offset. A change goes to the hardware at the
 // owner's next Flush, which re-stages the other channel's offset.
 // TRLC-LINKS: REQ-BRD-014
