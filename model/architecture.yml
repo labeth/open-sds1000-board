@@ -1,0 +1,66 @@
+schemaVersion: 2
+architecture:
+  functionalGroups:
+  - id: FG-BRD
+    name: SDS1000 board library
+    description: 'The code the SDS1000CML+ and SDS1000DL+ board-support packages share: the same front end, calibration
+      file, LCD, register interface and settings file.'
+    prose: 'The code the SDS1000CML+ and SDS1000DL+ board-support packages share: the same front end, calibration file,
+      LCD, register interface and settings file.'
+  functionalUnits:
+  - id: FU-BRD-ANALOG
+    name: Analog front-end control
+    group: FG-BRD
+    prose: Absolute SPI relay and gain writes with seeded channel state, the offset DACs, software coupling, the probe
+      factor, trigger calibration and the one-channel converter routing. (analog/)
+    tags:
+    - package:analog
+  - id: FU-BRD-CAL
+    name: Calibration decoder
+    group: FG-BRD
+    prose: Reads the unit calibration file with checksum, descrambling and every guarded section; provides compiled fallback
+      values. (cal/)
+    tags:
+    - package:cal
+  - id: FU-BRD-LCD
+    name: LCD rendering
+    group: FG-BRD
+    prose: RGB565 framebuffer, double buffering, the drawn views, the workspace rail and the screen saver. (lcd/)
+    tags:
+    - package:lcd
+  - id: FU-BRD-IFACE
+    name: FPGA register interface
+    group: FG-BRD
+    prose: Register selectors, field layouts, opcodes and word-format models of the FPGA register interface. Maintained
+      by hand. (iface/)
+    tags:
+    - package:iface
+  - id: FU-BRD-SETTINGS
+    name: Settings file
+    group: FG-BRD
+    prose: The persisted instrument settings, their wire format, validation on apply and the deferred saver. (settings/)
+    tags:
+    - package:settings
+  contract:
+    provides:
+    - id: CAP-BRD-FRONT-END
+      kind: capability
+      note: 'Drive the SDS1000 analog front end: the absolute relay and gain words over SPI, the offset DACs, software
+        coupling, the probe factor, trigger calibration and the one-channel converter routing.'
+    - id: CAP-BRD-CALIBRATION
+      kind: capability
+      note: Read and check the unit's calibration file, every section behind its guard, with compiled defaults when it
+        cannot be read.
+    - id: CAP-BRD-DISPLAY
+      kind: capability
+      note: Draw the instrument on the 800 by 480 LCD through the framebuffer, with the workspace rail and the screen
+        saver.
+    - id: CAP-BRD-SETTINGS
+      kind: capability
+      note: Keep the instrument settings in a versioned file and normalize them before they reach the hardware.
+    - id: CAP-BRD-REGISTERS
+      kind: capability
+      note: 'Describe the FPGA register interface: selectors, field layouts, opcodes and word formats.'
+  actors:
+  - id: ACT-MAINTAINER
+    name: Firmware maintainer

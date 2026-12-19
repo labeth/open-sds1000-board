@@ -1,0 +1,4 @@
+# Build products
+/dist/
+*.test
+coverage.out

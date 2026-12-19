@@ -1,0 +1,258 @@
+schemaVersion: 2
+lintRun:
+  id: sds1000-board-requirements
+  mode: strict
+  catalogRef: ./catalog.yml
+requirements:
+- id: REQ-BRD-001
+  title: Absolute analog state
+  text: The instrument shall emit seeded absolute analog range and gain settings through SPI.
+  status: implemented
+  realizes:
+  - CAP-BRD-FRONT-END
+  category: functional
+  appliesTo:
+  - FU-BRD-ANALOG
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-015); each scope's REQ-SDS-015 links
+    to CAP-BRD-FRONT-END.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Inspect the linked implementation and run the corresponding offline tests; hardware claims require
+    independently identified device evidence.
+- id: REQ-BRD-002
+  title: Calibration
+  text: The instrument shall decode and validate per-unit calibration data with a fallback path.
+  status: implemented
+  realizes:
+  - CAP-BRD-CALIBRATION
+  category: functional
+  appliesTo:
+  - FU-BRD-CAL
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-016); each scope's REQ-SDS-016 links
+    to CAP-BRD-CALIBRATION.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Check the 2752-byte length, word-zero checksum, descrambling, record offsets and compiled defaults.
+    Parsing tests do not establish coefficient finiteness or physical calibration accuracy.
+- id: REQ-BRD-003
+  title: LCD display
+  text: The instrument shall render instrument data with bitmap text and scaled readout labels on an 800 by 480 RGB565
+    little-endian surface, export screen images, and present complete back buffers through the Linux framebuffer interface.
+  status: implemented
+  realizes:
+  - CAP-BRD-DISPLAY
+  category: functional
+  appliesTo:
+  - FU-BRD-LCD
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-021); each scope's REQ-SDS-021 links
+    to CAP-BRD-DISPLAY.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Inspect the linked surface, font, format and hardware-boundary implementation. The original SI-prefix
+    boundary test contributes partial native evidence; separate overlay characterizations exercise packing, clipping,
+    decay, compositing, PNG/BMP export, text placement and synthetic-memory fallback. Exercise framebuffer mapping, panning
+    and GPIO behavior on identified hardware before claiming physical qualification. Run the fourteen original render_test.go
+    cases with the race detector for trace/envelope/hold, menus, cursors, readout presence, alternate-view colors and
+    mask/Bode presence. Their pixel-count assertions do not prove complete pixel or measurement accuracy. Thirteen overlay
+    cases independently characterize cache, invalid-input and compositor behavior, isolate enabled-mask geometry rejection,
+    compare 16/32-point FFTs with direct DFT, and expose flat-input peak and trailing-record limits. Three original network-label
+    tests use injected enumeration and check cache behavior and text bounds; two overlay cases characterize typed-nil
+    pointers and cached failure recovery. The original LCD spectrogram render test asserts painted pixels and empty/nil
+    safety, not complete layout accuracy. Six original super-resolution tests use preconstructed synthetic means and
+    selected color-presence assertions. Eight overlay cases characterize exact gap filling, half-bin resampling, NaN
+    panics, nonfinite timing, capped undersampling, all-gap CH2 and fallback views. They do not exercise acquisition
+    reconstruction or establish physical display accuracy. Thirteen checked-in golden comparisons permit 64 differing
+    RGB pixels and ignore alpha. Visual inspection retains top-bar collisions in Bode/spectrogram and crowded FFT labels.
+    Two inversion tests assert selected trace/envelope rows. TestRenderFuzzNoPanic is a fixed-seed ordinary test of 400
+    cases, excluding negative validity/selectors and nonfinite means; it is not exhaustive fuzzing. Seven Bode overlay
+    cases check selected log-axis centers and malformed-array/range behavior. Original palette parity compares parsed
+    literals to JSON; isolated regeneration checks generated artifacts without rewriting the originals.
+- id: REQ-BRD-004
+  title: Settings validation
+  text: The instrument shall normalize persisted instrument settings before applying hardware-facing values.
+  status: implemented
+  realizes:
+  - CAP-BRD-SETTINGS
+  category: functional
+  appliesTo:
+  - FU-BRD-SETTINGS
+  - FU-BRD-ANALOG
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-072); each scope's REQ-SDS-072 links
+    to CAP-BRD-SETTINGS.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Run settings round-trip and invalid-value tests.
+- id: REQ-BRD-005
+  title: Settings snapshot persistence
+  text: The instrument shall persist versioned setup snapshots and fall back to defaults when a snapshot cannot be loaded.
+  status: implemented
+  realizes:
+  - CAP-BRD-SETTINGS
+  category: functional
+  appliesTo:
+  - FU-BRD-SETTINGS
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-089); each scope's REQ-SDS-089 links
+    to CAP-BRD-SETTINGS.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Run the linked settings tests with a temporary file or simulated clock; this does not qualify
+    power-loss behavior on FAT storage.
+- id: REQ-BRD-006
+  title: Calibration DC diagnostic
+  text: The instrument shall compute DC diagnostic volts using (mean ADC code - 128) * calibration gain / 110 for the
+    selected channel and range.
+  status: implemented
+  realizes:
+  - CAP-BRD-CALIBRATION
+  category: functional
+  appliesTo:
+  - FU-BRD-CAL
+  - FU-BRD-ANALOG
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-091); each scope's REQ-SDS-091 links
+    to CAP-BRD-CALIBRATION.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Run TestDCVolts for the known diagnostic conversion; inspect the channel/range guards. This is
+    not an analog calibration qualification.
+- id: REQ-BRD-007
+  title: Calibrated offset conversion
+  text: The instrument shall convert requested offset volts to a calibrated DAC code with the implemented per-tier slope
+    and range clamps.
+  status: implemented
+  realizes:
+  - CAP-BRD-FRONT-END
+  category: functional
+  appliesTo:
+  - FU-BRD-ANALOG
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-095); each scope's REQ-SDS-095 links
+    to CAP-BRD-FRONT-END.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Run the offset mapping, calibrated zero, fixed-slope and tier-clamp tests. Inspect staging hooks,
+    fallback zero 10223, rounding and final rails separately; existing tests do not cover every hook/error path.
+- id: REQ-BRD-008
+  title: Software display coupling
+  text: The instrument shall apply the selected DC, AC or ground display transform without issuing a coupling relay write.
+  status: implemented
+  realizes:
+  - CAP-BRD-FRONT-END
+  category: functional
+  appliesTo:
+  - FU-BRD-ANALOG
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-096); each scope's REQ-SDS-096 links
+    to CAP-BRD-FRONT-END.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Run coupling state, no-relay-write, display-transform and input-preservation tests. TestRemoveDC
+    has a vacuous uint8 greater-than-255 assertion; it does not establish clipping boundary behavior.
+- id: REQ-BRD-009
+  title: Probe display multiplier
+  text: The instrument shall retain each channel probe multiplier independently of analog gain programming.
+  status: implemented
+  realizes:
+  - CAP-BRD-FRONT-END
+  category: functional
+  appliesTo:
+  - FU-BRD-ANALOG
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-097); each scope's REQ-SDS-097 links
+    to CAP-BRD-FRONT-END.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Inspect per-channel storage and callers. No dedicated probe multiplier test is present in the
+    reviewed analog package; readout integration and nonfinite input behavior remain unverified.
+- id: REQ-BRD-010
+  title: Trigger calibration selection
+  text: The instrument shall select the channel and detent trigger calibration for probe-referred trigger voltage conversion.
+  status: implemented
+  realizes:
+  - CAP-BRD-FRONT-END
+  category: functional
+  appliesTo:
+  - FU-BRD-ANALOG
+  - FU-BRD-CAL
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-098); each scope's REQ-SDS-098 links
+    to CAP-BRD-FRONT-END.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Inspect override precedence, conversion inverses, channel/probe handling, table snapshots and
+    hook propagation. No dedicated trigger-calibration tests are present in the reviewed analog package; physical accuracy
+    remains unqualified.
+- id: REQ-BRD-011
+  title: GPMC register and checked-pop access
+  text: The instrument shall encode inherited-descriptor register transactions, guard normal writes and expose checked
+    pop operations that report transfer failures.
+  status: implemented
+  realizes:
+  - CAP-BRD-REGISTERS
+  category: functional
+  appliesTo:
+  - FU-BRD-IFACE
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-129); each scope's REQ-SDS-129 links
+    to CAP-BRD-REGISTERS.
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Host fakes do not establish physical GPMC, cache, DMA or module qualification.
+- id: REQ-BRD-012
+  title: LCD task workspaces
+  text: The instrument shall switch between the SCOPE, BUS, SPECTRUM, MEASURE and COMPARE workspaces with F1-F5 while
+    no settings sheet is open, show them as a pictogram rail at most 30 px wide at the right edge of the LCD with the
+    active one highlighted, and show the active workspace's next view when its key is pressed again.
+  status: implemented
+  realizes:
+  - CAP-BRD-DISPLAY
+  category: functional
+  appliesTo:
+  - FU-BRD-LCD
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-211); each scope's REQ-SDS-211 links
+    to CAP-BRD-DISPLAY.
+  verificationMethods:
+  - test
+  verificationCriteria: Panel state-machine tests and LCD goldens of every workspace; on the device, captures of each
+    workspace after F1-F5.
+- id: REQ-BRD-013
+  title: Screen saver
+  text: The instrument shall show only a small live scope drifting over a black LCD after no input has reached the panel
+    for the Screen saver time, draw the LCD black and switch its backlight off after none has for the Screen off time,
+    and let a key or knob on the scope that wakes the screen do nothing else.
+  status: implemented
+  realizes:
+  - CAP-BRD-DISPLAY
+  category: functional
+  appliesTo:
+  - FU-BRD-LCD
+  notes: Moved with its code from the SDS1000CML+ and SDS1000DL+ models (REQ-SDS-221); each scope's REQ-SDS-221 links
+    to CAP-BRD-DISPLAY.
+  verificationMethods:
+  - test
+  verificationCriteria: Panel tests run the idle clock through on, saver and off, wake the screen with a key and a knob
+    on the scope (each does nothing else, nor does a key in the next half second) and with a remote change (it takes
+    effect), and check both rows, their restore across a restart and that saved setups do not carry them. LCD tests check
+    that the saver stays on screen, moves and leaves the rest black. On the device, the real framebuffer shows the saver
+    and then black, the Shelly plug shows the backlight's 1.5 W drop, and an input brings the workspace back.
+- id: REQ-BRD-014
+  title: One-channel converter routing
+  text: When one channel is to be sampled on both converter paths, the instrument shall route that channel to the other
+    channel's converters and set the other path to that channel's range, bandwidth limit, gain and offset.
+  status: implemented
+  realizes:
+  - CAP-BRD-FRONT-END
+  category: functional
+  appliesTo:
+  - FU-BRD-ANALOG
+  notes: The front-end half of the DL+'s REQ-SDS-293; each scope plans the mode and merges the samples itself.
+  verificationMethods:
+  - test
+  verificationCriteria: The analog tests check the relay word's routing bits for each channel, the other path following
+    the shown channel's detent and offset, and the routing ending with the mode; the bench check of each scope confirms
+    the routed samples.

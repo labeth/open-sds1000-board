@@ -1,0 +1,32 @@
+schemaVersion: 2
+decisions:
+- id: ADR-BRD-MODEL-TIER
+  title: The model is held to the product life-cycle tier
+  status: accepted
+  date: '2026-12-19'
+  context: The library holds code that both SDS1000 board-support packages ran and verified under their product-tier
+    models.
+  decision: 'The module declares the product tier and strict requirement links, like the scopes that use it.
+
+
+    Tier: Product
+
+
+    Bundles: Foundation, Security
+
+    '
+  consequences:
+  - Every requirement realizes a published capability (CAP-BRD-*); each scope links its own requirements to them.
+- id: ADR-BRD-SHARED-LIBRARY
+  title: The two SDS1000 scopes share their board code in one library
+  status: accepted
+  date: '2026-12-19'
+  context: The SDS1000DL+ is the SDS1000CML+ board without the acquisition SRAM; its firmware was ported from the CML+'s,
+    and the front end, calibration, LCD, register interface and settings packages stayed identical or one a superset
+    of the other, so each fix was made twice.
+  decision: Those packages live here, as public packages of github.com/labeth/open-sds1000-board, and both scopes import
+    them. What differs between the boards (acquisition, record format, FPGA images, profile and wiring) stays in each
+    scope. The library is hardware-specific, so it is not part of open-dso-core.
+  consequences:
+  - Each scope checks this repository out beside itself in CI and pins its commit in its release, as it does the core.
+  - A requirement whose code moved here keeps its id in each scope and links to the capability that meets it.

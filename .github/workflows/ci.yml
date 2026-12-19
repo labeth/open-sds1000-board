@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+# The module requires open-dso-core from ../open-dso-core (its go.mod
+# replace) until the core is released and pinned by tag; each job checks the
+# core's main out beside the repository.
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out open-dso-core
+        uses: actions/checkout@v4
+        with:
+          repository: labeth/open-dso-core
+          ref: main
+          path: .dso-core
+      - name: Place open-dso-core next to the repository
+        run: mv .dso-core ../open-dso-core
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test ./...
+      # The scopes run these packages on a 32-bit ARM (lcd has ARM assembly).
+      - name: cross-build for the scopes
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build ./...
+
+  # golangci-lint with the repository's .golangci.yml.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out open-dso-core
+        uses: actions/checkout@v4
+        with:
+          repository: labeth/open-dso-core
+          ref: main
+          path: .dso-core
+      - name: Place open-dso-core next to the repository
+        run: mv .dso-core ../open-dso-core
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15.0
+
+  # Known vulnerabilities the code can reach.
+  vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out open-dso-core
+        uses: actions/checkout@v4
+        with:
+          repository: labeth/open-dso-core
+          ref: main
+          path: .dso-core
+      - name: Place open-dso-core next to the repository
+        run: mv .dso-core ../open-dso-core
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+  # The engineering model (model/) must validate without errors: requirements,
+  # catalog, and every function's TRLC-LINKS across the tree. It runs inside
+  # model/ with --code-root .., so the requirements trace to their code and
+  # tests.
+  model:
+    runs-on: ubuntu-latest
+    env:
+      ENGMODEL_VERSION: v0.10.0 # pin: the engine release the model is validated with (commit 4fb9b77)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache: false
+      # Three tries: a module proxy lookup that times out is not a model error.
+      - name: Install engdoc
+        run: |
+          for try in 1 2 3; do
+            go install "github.com/labeth/engineering-model-go/cmd/engdoc@${ENGMODEL_VERSION}" && exit 0
+            sleep 15
+          done
+          exit 1
+      - name: validate the model
+        working-directory: model
+        run: >
+          engdoc --model engmod.yml --requirements requirements.yml
+          --design views.yml --code-root .. --lock check
+          --out "$RUNNER_TEMP/ARCHITECTURE.adoc"

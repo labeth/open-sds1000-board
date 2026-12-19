@@ -1,0 +1,16 @@
+schemaVersion: 2
+views:
+- id: VIEW-SYSTEM
+  kind: architecture-intent
+  roots:
+  - FG-BRD
+design:
+  id: DESIGN-SDS1000-BOARD
+  title: SDS1000 Board Library Architecture
+  functionalGroups:
+  - id: FG-BRD
+    views:
+      architecture_intent:
+        title: SDS1000 board library
+        narrative: 'The code the SDS1000CML+ and SDS1000DL+ board-support packages share: the same front end, calibration
+          file, LCD, register interface and settings file.'

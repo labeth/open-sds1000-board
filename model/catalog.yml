@@ -1,0 +1,13 @@
+schemaVersion: 2
+catalog:
+  systems:
+  - id: SYS-INSTRUMENT
+    name: instrument
+    definition: An SDS1000CML+ or SDS1000DL+ oscilloscope running open firmware built on open-dso-core and this library.
+    aliases:
+    - the instrument
+  events:
+  - id: EVT-ONE-CHANNEL-ROUTED
+    name: one channel is to be sampled on both converter paths
+    definition: 'The scope plans its one-channel mode: one channel on, at a fast timebase, in a range whose routing is
+      known.'

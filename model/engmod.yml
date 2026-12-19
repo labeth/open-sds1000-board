@@ -1,0 +1,49 @@
+schemaVersion: 2
+module:
+  path: github.com/labeth/open-sds1000-board/model@v0
+  version: v0.1.0
+  modelId: sds1000-board
+  title: SDS1000 board library engineering model
+  introduction: 'The code the SDS1000CML+ and SDS1000DL+ open firmwares share: the analog front end, the calibration
+    file, the LCD, the FPGA register interface and the settings file.'
+  kind: system
+documents:
+  catalog: catalog.yml
+  requirements: requirements.yml
+  architecture: architecture.yml
+  behavior: behavior.yml
+  assurance: assurance.yml
+  compliance: compliance.yml
+  views: views.yml
+  decisions: decisions.yml
+dependencies: []
+lifecycle:
+  tier: product
+  bundles:
+  - foundation
+  - security
+  tierDecision: ADR-BRD-MODEL-TIER
+requirementLinks: strict
+publications:
+- id: public
+  architecture:
+  - CAP-BRD-FRONT-END
+  - CAP-BRD-CALIBRATION
+  - CAP-BRD-DISPLAY
+  - CAP-BRD-SETTINGS
+  - CAP-BRD-REGISTERS
+  requirements:
+  - REQ-BRD-001
+  - REQ-BRD-002
+  - REQ-BRD-003
+  - REQ-BRD-004
+  - REQ-BRD-005
+  - REQ-BRD-006
+  - REQ-BRD-007
+  - REQ-BRD-008
+  - REQ-BRD-009
+  - REQ-BRD-010
+  - REQ-BRD-011
+  - REQ-BRD-012
+  - REQ-BRD-013
+  - REQ-BRD-014

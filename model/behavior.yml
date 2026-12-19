@@ -1,0 +1,18 @@
+schemaVersion: 2
+behavior:
+  relationships:
+  - type: contains
+    from: FG-BRD
+    to: FU-BRD-ANALOG
+  - type: contains
+    from: FG-BRD
+    to: FU-BRD-CAL
+  - type: contains
+    from: FG-BRD
+    to: FU-BRD-LCD
+  - type: contains
+    from: FG-BRD
+    to: FU-BRD-IFACE
+  - type: contains
+    from: FG-BRD
+    to: FU-BRD-SETTINGS
