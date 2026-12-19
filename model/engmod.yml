@@ -32,6 +32,12 @@ publications:
   - CAP-BRD-DISPLAY
   - CAP-BRD-SETTINGS
   - CAP-BRD-REGISTERS
+  - FG-BRD
+  - FU-BRD-ANALOG
+  - FU-BRD-CAL
+  - FU-BRD-LCD
+  - FU-BRD-IFACE
+  - FU-BRD-SETTINGS
   requirements:
   - REQ-BRD-001
   - REQ-BRD-002
