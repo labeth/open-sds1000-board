@@ -243,7 +243,7 @@ func (f *FrontEnd) RangeV(ch int) float64 {
 	f.mu.Lock()
 	idx := f.idx[ch&1]
 	f.mu.Unlock()
-	return Vdiv(idx) * f.tab.GainTrim(ch&1, analogDetent(idx))
+	return Vdiv(idx) * f.gainTrim(ch, idx)
 }
 
 // Trim is channel ch's gain trim at its current detent (GainTrim): what
@@ -253,5 +253,5 @@ func (f *FrontEnd) Trim(ch int) float64 {
 	f.mu.Lock()
 	idx := f.idx[ch&1]
 	f.mu.Unlock()
-	return f.tab.GainTrim(ch&1, analogDetent(idx))
+	return f.gainTrim(ch, idx)
 }

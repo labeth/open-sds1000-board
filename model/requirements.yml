@@ -256,3 +256,24 @@ requirements:
   verificationCriteria: The analog tests check the relay word's routing bits for each channel, the other path following
     the shown channel's detent and offset, and the routing ending with the mode; the bench check of each scope confirms
     the routed samples.
+- id: REQ-BRD-015
+  title: User calibration over the factory calibration
+  text: The instrument shall apply a user calibration file's zeros in place of the built-in zero trim and
+    its gain factors times the factory gain trim, at the V/div steps the file names, refusing a file with any fault
+    whole.
+  status: implemented
+  realizes:
+  - CAP-BRD-CALIBRATION
+  category: functional
+  appliesTo:
+  - FU-BRD-ANALOG
+  notes: The factory file (calibration.dat) is read and never written; each scope's user-cal-<scope>.json sits beside the settings in the
+    stick's ota/ directory. The usercal package measures the zeros with the inputs shorted to ground and a gain from a known DC
+    voltage through the scope's own web API, and serves /api/usercal for both scopes.
+  verificationMethods:
+  - test
+  verificationCriteria: The analog tests check the factors multiplying the file's trim on the named ranges only, the
+    zeros replacing the built-in trim at the named steps only, removal restoring both, a faulty file refused and a saved
+    file read back; the usercal tests check the zeros measured, a signal on an input refused with the settings restored,
+    the gain factor making the channel read the known voltage and the record layout read; the bench check moves a
+    channel's readings by the zero and the gain set.

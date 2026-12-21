@@ -1,0 +1,427 @@
+// ENGMODEL-OWNER-UNIT: FU-BRD-ANALOG
+
+package analog
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"sort"
+)
+
+// UserCalFile is a scope's user calibration file name, beside the
+// settings file in the stick's ota/ directory: each scope its own
+// (user-cal-cml.json, user-cal-dl.json), so two scopes' firmware run on one
+// unit, with their own converter clocks, never read each other's.
+// TRLC-LINKS: REQ-BRD-015
+func UserCalFile(scope string) string { return "user-cal-" + scope + ".json" }
+
+// UserCal is a unit's own calibration on top of the factory file's
+// (calibration.dat, which the firmware reads and never writes): the
+// zero (inputs shorted to ground) at the V/div steps it names, replacing the built-in zero
+// trim there, and a gain factor at the ranges it names, multiplying the
+// file's digital gain trim. Steps and ranges it does not name keep the
+// factory's (and the built-in trim's). Its own records' cores are
+// measured live and need no entry.
+// TRLC-LINKS: REQ-BRD-007, REQ-BRD-015
+type UserCal struct {
+	Comment string `json:"comment,omitempty"`
+	// Zero is the zero: the input-referred volts an input shorted to ground
+	// reads at offset 0 V without a trim (ZeroTrim's meaning).
+	Zero *ZeroTrim `json:"zero,omitempty"`
+	// Gain is each channel's gain factor at a V/div step, applied to the
+	// step's analog range (the 2 and 5 mV/div zooms take the 10 mV range's).
+	Gain *GainFactors `json:"gain,omitempty"`
+	// OffsetScale is each channel's offset-DAC slope at a V/div step as
+	// measured with the inputs shorted (the zero measurement), relative to
+	// the built-in slope and at the factory gain: an offset of V volts moves
+	// the trace by V there. Steps it does not name keep the built-in slope.
+	OffsetScale *GainFactors `json:"offset_scale,omitempty"`
+	// Points are known voltages measured (WithPoint): a step's factor in
+	// Gain is the fit through its points.
+	Points []GainPoint `json:"points,omitempty"`
+}
+
+// GainPoint is a known voltage measured on a channel at a V/div step: the
+// volts at the input and what the factory calibration read for them.
+type GainPoint struct {
+	Ch      int     `json:"ch"` // 1 or 2
+	VdivV   float64 `json:"vdiv_v"`
+	TrueV   float64 `json:"true_v"`
+	ReadV   float64 `json:"read_v"`
+	Comment string  `json:"comment,omitempty"`
+}
+
+// GainFactors are gain factors at V/div steps: a reading's volts are
+// multiplied by them, after the factory gain trim.
+type GainFactors struct {
+	VdivV []float64 `json:"vdiv_v"`
+	C1    []float64 `json:"c1"`
+	C2    []float64 `json:"c2"`
+}
+
+// The largest gain correction believed: a factor further from 1 is a
+// mistaken reference (a 10x probe set at 1x is 10, a wrong range 2 or 2.5).
+const (
+	userGainMin = .8
+	userGainMax = 1.25
+)
+
+// GainFactorOK reports whether k is a gain factor believed (0.8 to 1.25).
+// TRLC-LINKS: REQ-BRD-015
+func GainFactorOK(k float64) bool { return !math.IsNaN(k) && k >= userGainMin && k <= userGainMax }
+
+// ParseUserCal reads and checks a user calibration: every step a detent,
+// every zero within its range's offset reach, every gain factor within
+// 0.8 to 1.25. A file with any fault is refused whole.
+// TRLC-LINKS: REQ-BRD-015
+func ParseUserCal(raw []byte) (*UserCal, error) {
+	var u UserCal
+	if err := json.Unmarshal(raw, &u); err != nil {
+		return nil, fmt.Errorf("user calibration: %w", err)
+	}
+	if err := u.check(); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// check validates u, reading its zero trim's detents.
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) check() error {
+	if u.Zero != nil {
+		b, err := json.Marshal(u.Zero)
+		if err != nil {
+			return err
+		}
+		z, err := parseZeroTrim(b)
+		if err != nil {
+			return fmt.Errorf("user calibration: %w", err)
+		}
+		u.Zero = z
+	}
+	for _, p := range u.Points {
+		if p.Ch != 1 && p.Ch != 2 {
+			return fmt.Errorf("user calibration: point: channel %d", p.Ch)
+		}
+		if _, ok := PlanVdiv(p.VdivV); !ok {
+			return fmt.Errorf("user calibration: point: %g V/div is not a step", p.VdivV)
+		}
+		if k := p.TrueV / p.ReadV; p.ReadV == 0 || math.IsNaN(k) || k < userGainMin || k > userGainMax {
+			return fmt.Errorf("user calibration: point: C%d at %g V/div read %g V for %g V, outside %g to %g", p.Ch, p.VdivV, p.ReadV, p.TrueV, userGainMin, userGainMax)
+		}
+	}
+	for _, t := range []struct {
+		name string
+		g    *GainFactors
+	}{{"gain", u.Gain}, {"offset_scale", u.OffsetScale}} {
+		g := t.g
+		if g == nil {
+			continue
+		}
+		if len(g.VdivV) != len(g.C1) || len(g.VdivV) != len(g.C2) {
+			return fmt.Errorf("user calibration: %s: %d steps, %d/%d channel factors", t.name, len(g.VdivV), len(g.C1), len(g.C2))
+		}
+		for i, v := range g.VdivV {
+			if _, ok := PlanVdiv(v); !ok {
+				return fmt.Errorf("user calibration: %s: %g V/div is not a step", t.name, v)
+			}
+			for ch, k := range [2]float64{g.C1[i], g.C2[i]} {
+				if !GainFactorOK(k) {
+					return fmt.Errorf("user calibration: %s: C%d at %g V/div is %g, outside %g to %g", t.name, ch+1, v, k, userGainMin, userGainMax)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// LoadUserCal reads the user calibration at path: nil without one.
+// TRLC-LINKS: REQ-BRD-015
+func LoadUserCal(path string) (*UserCal, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: a file in the stick's ota/ directory the agent names
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("user calibration: %w", err)
+	}
+	return ParseUserCal(raw)
+}
+
+// SaveUserCal writes u as the user calibration at path (temporary file, fsync,
+// rename, as the settings are written); nil u removes it.
+// TRLC-LINKS: REQ-BRD-015
+func SaveUserCal(path string, u *UserCal) error {
+	if u == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	raw, err := json.MarshalIndent(u, "", " ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	f, err := os.Create(tmp) //nolint:gosec // G304: the stick's ota/ directory the agent names
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(append(raw, '\n')); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// WithZeros is u (nil: empty) with both channels' zeros at vdiv
+// set to c1 and c2 volts, other steps kept. A step's zero entry holds both
+// channels: it replaces both built-in values there.
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) WithZeros(vdiv, c1, c2 float64) (*UserCal, error) {
+	out := u.clone()
+	if out.Zero == nil {
+		out.Zero = &ZeroTrim{}
+	}
+	z := out.Zero
+	i := stepIndex(&z.VdivV, vdiv, &z.C1V, &z.C2V)
+	z.C1V[i], z.C2V[i] = c1, c2
+	return out, out.check()
+}
+
+// WithGain is u (nil: empty) with channel ch's gain factor at vdiv set to
+// k, other steps kept; the other channel's factor there stays (1 if new).
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) WithGain(ch int, vdiv, k float64) (*UserCal, error) {
+	out := u.clone()
+	if out.Gain == nil {
+		out.Gain = &GainFactors{}
+	}
+	g := out.Gain
+	n := len(g.VdivV)
+	i := stepIndex(&g.VdivV, vdiv, &g.C1, &g.C2)
+	if len(g.VdivV) > n { // a new step: the other channel's factor is 1
+		g.C1[i], g.C2[i] = 1, 1
+	}
+	if ch&1 == 0 {
+		g.C1[i] = k
+	} else {
+		g.C2[i] = k
+	}
+	return out, out.check()
+}
+
+// WithoutZeros is u (nil: empty) without its zeros and offset scales
+// (what the zero measurement measures): the built-in zero trim and offset
+// slope at every step, its gain factors kept.
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) WithoutZeros() *UserCal {
+	out := u.clone()
+	out.Zero, out.OffsetScale = nil, nil
+	return out
+}
+
+// WithOffsetScales is u (nil: empty) with both channels' offset scales at
+// vdiv set to c1 and c2 (at the factory gain), other steps kept.
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) WithOffsetScales(vdiv, c1, c2 float64) (*UserCal, error) {
+	out := u.clone()
+	if out.OffsetScale == nil {
+		out.OffsetScale = &GainFactors{}
+	}
+	g := out.OffsetScale
+	i := stepIndex(&g.VdivV, vdiv, &g.C1, &g.C2)
+	g.C1[i], g.C2[i] = c1, c2
+	return out, out.check()
+}
+
+// WithPoint is u (nil: empty) with point p added and p's step's gain
+// factor on p's channel the fit through that step's points: the factor k
+// making k times the factory reading nearest the true volts in least
+// squares, Σ true·read / Σ read².
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) WithPoint(p GainPoint) (*UserCal, error) {
+	out := u.clone()
+	out.Points = append(out.Points, p)
+	var tr, rr float64
+	for _, q := range out.Points {
+		if q.Ch == p.Ch && math.Abs(q.VdivV-p.VdivV) <= 1e-9*p.VdivV {
+			tr += q.TrueV * q.ReadV
+			rr += q.ReadV * q.ReadV
+		}
+	}
+	if rr == 0 {
+		return nil, fmt.Errorf("user calibration: point: C%d read 0 V", p.Ch)
+	}
+	if err := out.check(); err != nil {
+		return nil, err
+	}
+	return out.WithGain(p.Ch-1, p.VdivV, tr/rr)
+}
+
+// PointsAt is u's points on channel ch (1 or 2) at vdiv.
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) PointsAt(ch int, vdiv float64) []GainPoint {
+	if u == nil {
+		return nil
+	}
+	var out []GainPoint
+	for _, q := range u.Points {
+		if q.Ch == ch && math.Abs(q.VdivV-vdiv) <= 1e-9*vdiv {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// stepIndex is vdiv's index in steps, inserting it (in order, zero values
+// beside) when absent.
+// TRLC-LINKS: REQ-BRD-015
+func stepIndex(steps *[]float64, vdiv float64, a, b *[]float64) int {
+	for i, v := range *steps {
+		if math.Abs(v-vdiv) <= 1e-9*vdiv {
+			return i
+		}
+	}
+	i := sort.SearchFloat64s(*steps, vdiv)
+	ins := func(s *[]float64, v float64) { *s = append((*s)[:i], append([]float64{v}, (*s)[i:]...)...) }
+	ins(steps, vdiv)
+	ins(a, 0)
+	ins(b, 0)
+	return i
+}
+
+// clone is a deep copy of g (nil: nil).
+// TRLC-LINKS: REQ-BRD-015
+func (g *GainFactors) clone() *GainFactors {
+	if g == nil {
+		return nil
+	}
+	return &GainFactors{VdivV: append([]float64(nil), g.VdivV...), C1: append([]float64(nil), g.C1...), C2: append([]float64(nil), g.C2...)}
+}
+
+// clone is a deep copy of u (nil: an empty calibration).
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) clone() *UserCal {
+	out := &UserCal{}
+	if u == nil {
+		return out
+	}
+	out.Comment = u.Comment
+	if u.Zero != nil {
+		out.Zero = &ZeroTrim{
+			Comment: u.Zero.Comment, VdivV: append([]float64(nil), u.Zero.VdivV...),
+			C1V: append([]float64(nil), u.Zero.C1V...), C2V: append([]float64(nil), u.Zero.C2V...),
+		}
+	}
+	out.Points = append([]GainPoint(nil), u.Points...)
+	out.Gain, out.OffsetScale = u.Gain.clone(), u.OffsetScale.clone()
+	return out
+}
+
+// SetUserCal applies u (nil: none), read from file (the name the
+// calibration source reports), over the factory calibration and the
+// built-in zero trim base: u's zeros replace base's at the steps u names,
+// u's gain factors multiply the file's trims at the ranges u names.
+// Offsets already set are re-staged.
+// TRLC-LINKS: REQ-BRD-007, REQ-BRD-015
+func (f *FrontEnd) SetUserCal(u *UserCal, base *ZeroTrim, file string) {
+	merged := &ZeroTrim{}
+	if base != nil {
+		merged = &ZeroTrim{
+			VdivV: append([]float64(nil), base.VdivV...), C1V: append([]float64(nil), base.C1V...),
+			C2V: append([]float64(nil), base.C2V...),
+		}
+	}
+	var gain, off [2][numDetents]float64
+	if u != nil && u.Zero != nil {
+		for i, v := range u.Zero.VdivV {
+			j := stepIndex(&merged.VdivV, v, &merged.C1V, &merged.C2V)
+			merged.C1V[j], merged.C2V[j] = u.Zero.C1V[i], u.Zero.C2V[i]
+		}
+	}
+	if u != nil && u.Gain != nil {
+		for i, v := range u.Gain.VdivV {
+			if idx, ok := PlanVdiv(v); ok {
+				gain[0][analogDetent(idx)], gain[1][analogDetent(idx)] = u.Gain.C1[i], u.Gain.C2[i]
+			}
+		}
+	}
+	if u != nil && u.OffsetScale != nil {
+		for i, v := range u.OffsetScale.VdivV {
+			if idx, ok := PlanVdiv(v); ok {
+				off[0][idx], off[1][idx] = u.OffsetScale.C1[i], u.OffsetScale.C2[i]
+			}
+		}
+	}
+	f.mu.Lock()
+	f.userGain, f.userOff, f.userCal, f.userCalFile = gain, off, u.clone(), file
+	if u == nil {
+		f.userCal = nil
+	}
+	f.mu.Unlock()
+	f.SetZeroTrim(merged)
+}
+
+// UserCal is the user calibration applied (nil: none).
+// TRLC-LINKS: REQ-BRD-015
+func (f *FrontEnd) UserCal() *UserCal {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.userCal == nil {
+		return nil
+	}
+	return f.userCal.clone()
+}
+
+// ZeroTrimAt is channel ch's zero trim in use at vdiv (volts).
+// TRLC-LINKS: REQ-BRD-007
+func (f *FrontEnd) ZeroTrimAt(ch int, vdiv float64) float64 {
+	idx, ok := PlanVdiv(vdiv)
+	if !ok {
+		return 0
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.zeroTrimV[ch&1][idx]
+}
+
+// UserGainAt is channel ch's user gain factor at vdiv (1 without one).
+// TRLC-LINKS: REQ-BRD-015
+func (f *FrontEnd) UserGainAt(ch int, vdiv float64) float64 {
+	idx, ok := PlanVdiv(vdiv)
+	if !ok {
+		return 1
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.userGainLocked(ch, idx)
+}
+
+// userGainLocked is channel ch's user factor at detent idx; f.mu held.
+// TRLC-LINKS: REQ-BRD-015
+func (f *FrontEnd) userGainLocked(ch, idx int) float64 {
+	if k := f.userGain[ch&1][analogDetent(idx)]; k > 0 {
+		return k
+	}
+	return 1
+}
+
+// gainTrim is channel ch's whole gain trim at detent idx: the file's,
+// times the user's factor.
+// TRLC-LINKS: REQ-BRD-002, REQ-BRD-015
+func (f *FrontEnd) gainTrim(ch, idx int) float64 {
+	f.mu.Lock()
+	k := f.userGainLocked(ch, idx)
+	f.mu.Unlock()
+	return f.tab.GainTrim(ch&1, analogDetent(idx)) * k
+}

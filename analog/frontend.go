@@ -115,17 +115,21 @@ type FrontEnd struct {
 	quad, quadDue bool
 	quadCh        int
 
-	stage     func(ch int, code uint16)              // offset-DAC stager (engine.SetOffsetDAC)
-	onOffV    func(ch int, offV float64)             // applied-offset-volts hook (engine trigger reference)
-	onVdiv    func(ch int, vdivV, zero, cpv float64) // V/div change hook (engine trigger map + per-detent cal)
-	onApply   func()                                 // every relay/gain write (the engine discards data captured across it)
-	onCpl     func(ch, mode int)                     // coupling change hook (engine: software AC trigger level)
-	offReqV   [2]float64                             // requested input-referred offset volts
-	offSet    [2]bool                                // whether the user has set an offset
-	probe     [2]float64                             // per-channel probe attenuation (display multiplier)
-	cpl       [2]int                                 // per-channel coupling (CplDC/CplAC/CplGND)
-	trigCal   [2][numDetents]TrigCal                 // per-channel, per-detent trigger DAC cal
-	zeroTrimV [2][numDetents]float64                 // open-input 0 V position per detent (ZeroTrim)
+	stage       func(ch int, code uint16)              // offset-DAC stager (engine.SetOffsetDAC)
+	onOffV      func(ch int, offV float64)             // applied-offset-volts hook (engine trigger reference)
+	onVdiv      func(ch int, vdivV, zero, cpv float64) // V/div change hook (engine trigger map + per-detent cal)
+	onApply     func()                                 // every relay/gain write (the engine discards data captured across it)
+	onCpl       func(ch, mode int)                     // coupling change hook (engine: software AC trigger level)
+	offReqV     [2]float64                             // requested input-referred offset volts
+	offSet      [2]bool                                // whether the user has set an offset
+	probe       [2]float64                             // per-channel probe attenuation (display multiplier)
+	cpl         [2]int                                 // per-channel coupling (CplDC/CplAC/CplGND)
+	trigCal     [2][numDetents]TrigCal                 // per-channel, per-detent trigger DAC cal
+	zeroTrimV   [2][numDetents]float64                 // open-input 0 V position per detent (ZeroTrim)
+	userGain    [2][numDetents]float64                 // the user's gain factor per analog detent (0: none; SetUserCal)
+	userOff     [2][numDetents]float64                 // the user's offset scale per detent at the factory gain (0: none)
+	userCal     *UserCal                               // the user calibration applied
+	userCalFile string                                 // its file's name, for CalSource
 }
 
 // New seeds both channels' shadows to the boot detent WITHOUT emitting —
@@ -309,9 +313,18 @@ func (f *FrontEnd) OffsetReqV(ch int) float64 {
 	return f.offReqV[ch&1]
 }
 
-// CalSource reports what calibration is loaded: file | backup | defaults.
+// CalSource reports what calibration is loaded: file | backup | defaults,
+// with " + " and the user calibration's file name while one applies over it.
 // TRLC-LINKS: REQ-BRD-001
-func (f *FrontEnd) CalSource() string { return f.tab.Source }
+func (f *FrontEnd) CalSource() string {
+	f.mu.Lock()
+	user, file := f.userCal != nil, f.userCalFile
+	f.mu.Unlock()
+	if user {
+		return f.tab.Source + " + " + file
+	}
+	return f.tab.Source
+}
 
 // gainFor picks the per-unit gain-DAC code when a real cal file is loaded;
 // the compiled-default case keeps the spec 06 ladder codes (validated on
@@ -332,11 +345,35 @@ func (f *FrontEnd) gainFor(ch, idx int) uint8 {
 // immutable after New.
 // TRLC-LINKS: REQ-BRD-007
 func (f *FrontEnd) offsetZeroAndDetent(ch int) (int, float64) {
+	vd, zero, _ := f.offsetLaw(ch)
+	return vd, zero
+}
+
+// offsetLaw is channel ch's current detent, its 0 V offset-DAC code (as
+// offsetZeroAndDetent) and its offset slope, codes per input volt: the
+// tier's, times the user's offset scale there (SetUserCal).
+// TRLC-LINKS: REQ-BRD-007, REQ-BRD-015
+func (f *FrontEnd) offsetLaw(ch int) (vd int, zero, slope float64) {
 	f.mu.Lock()
-	vd := f.idx[ch&1]
+	vd = f.idx[ch&1]
 	trim := f.zeroTrimV[ch&1][vd]
+	slope = f.slopeLocked(ch, vd)
 	f.mu.Unlock()
-	return vd, float64(f.tab.Rec[ch&1][analogDetent(vd)].Zero) + offsetSlope(vd)*trim
+	return vd, float64(f.tab.Rec[ch&1][analogDetent(vd)].Zero) + slope*trim, slope
+}
+
+// slopeLocked is channel ch's offset slope at detent vd: the tier's times
+// the user's scale, which is kept at the factory gain and so divided by the
+// user's gain factor in force (f.mu held).
+// TRLC-LINKS: REQ-BRD-007, REQ-BRD-015
+func (f *FrontEnd) slopeLocked(ch, vd int) float64 {
+	k := offsetSlope(vd)
+	if vd >= 0 && vd < numDetents {
+		if s := f.userOff[ch&1][vd]; s > 0 {
+			k *= s / f.userGainLocked(ch, vd)
+		}
+	}
+	return k
 }
 
 // GainTrim is channel ch's digital gain trim from the calibration file
@@ -351,7 +388,7 @@ func (f *FrontEnd) GainTrim(ch int, vdiv float64) float64 {
 	if !ok {
 		return 1
 	}
-	return f.tab.GainTrim(ch&1, analogDetent(idx))
+	return f.gainTrim(ch, idx)
 }
 
 // analogDetent is the detent whose analog state a detent runs: the 2 and
@@ -377,16 +414,16 @@ func analogDetent(idx int) int {
 // the coarse attenuator sets the range clamp, not the codes-per-volt slope.
 // TRLC-LINKS: REQ-BRD-007
 func (f *FrontEnd) OffsetCode(ch int, volts float64) uint16 {
-	vd, zero := f.offsetZeroAndDetent(ch)
-	return offsetCode(zero, vd, volts)
+	vd, zero, slope := f.offsetLaw(ch)
+	return offsetCode(zero, vd, slope, volts)
 }
 
 // OffsetVolts is the inverse for labels/readback (spec 06 §5.2):
 // V = (zero − code)/offsetSlope(tier), honest against the code OffsetCode made.
 // TRLC-LINKS: REQ-BRD-007
 func (f *FrontEnd) OffsetVolts(ch int, code uint16) float64 {
-	vd, zero := f.offsetZeroAndDetent(ch)
-	return (zero - float64(code)) / offsetSlope(vd)
+	_, zero, slope := f.offsetLaw(ch)
+	return (zero - float64(code)) / slope
 }
 
 // OffsetK returns the offset-DAC slope, codes per input-volt (spec 06 §5.2) —
@@ -395,8 +432,8 @@ func (f *FrontEnd) OffsetVolts(ch int, code uint16) float64 {
 // 4 mV/step on the sensitive tier).
 // TRLC-LINKS: REQ-BRD-007
 func (f *FrontEnd) OffsetK(ch int) float64 {
-	vd, _ := f.offsetZeroAndDetent(ch)
-	return offsetSlope(vd)
+	_, _, slope := f.offsetLaw(ch)
+	return slope
 }
 
 // DCVolts is the calibrated detent-invariant DC diagnostic (spec 10 §3.3).
@@ -474,8 +511,9 @@ func (f *FrontEnd) mirrorCode(c int, volts float64) uint16 {
 	f.mu.Lock()
 	vd := f.idx[c&1]
 	trim := f.zeroTrimV[o][vd]
+	slope := f.slopeLocked(o, vd)
 	f.mu.Unlock()
-	return offsetCode(float64(f.tab.Rec[o][analogDetent(vd)].Zero)+offsetSlope(vd)*trim, vd, volts)
+	return offsetCode(float64(f.tab.Rec[o][analogDetent(vd)].Zero)+slope*trim, vd, slope, volts)
 }
 
 // stageOther stages, in the one-channel mode on channel c, the other
@@ -699,12 +737,12 @@ func offsetTierRangeV(idx int) float64 {
 	return 1.6
 }
 
-// offsetCode is the offset law (spec 06 §5.2): the excursion is
-// offsetCodesPerVolt·V DAC codes (fixed, input-referred), clamped to the per-tier
+// offsetCode is the offset law (spec 06 §5.2): the excursion is slope·V DAC
+// codes (the tier's, or the user's measured scale of it), clamped to the per-tier
 // ±range about zero, then the final 16-bit rail [0, 0xFFFF].
 // TRLC-LINKS: REQ-BRD-007
-func offsetCode(zero float64, vd int, volts float64) uint16 {
-	code := math.Round(zero - offsetSlope(vd)*volts)
+func offsetCode(zero float64, vd int, slope, volts float64) uint16 {
+	code := math.Round(zero - slope*volts)
 	clamp := offsetSlope(vd) * offsetTierRangeV(vd)
 	if lo := zero - clamp; code < lo {
 		code = lo
@@ -730,7 +768,7 @@ const offsetZeroFallback = 10223
 // boot detent's 1 V/div slope and ×25 tier clamp about the boot-default zero.
 // TRLC-LINKS: REQ-BRD-007
 func OffsetCode(_ int, volts float64) uint16 {
-	return offsetCode(offsetZeroFallback, BootDetent, volts)
+	return offsetCode(offsetZeroFallback, BootDetent, offsetSlope(BootDetent), volts)
 }
 
 // OffsetVolts is the fallback inverse for labels/readback.
