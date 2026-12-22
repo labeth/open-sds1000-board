@@ -448,3 +448,21 @@ func (s *flakyScope) Record(ctx context.Context) (codes [2][]uint8, vpc, off [2]
 	}
 	return codes, vpc, off, err
 }
+
+// A job's address opened with a GET says how to start it, beside a server
+// whose root answers anything else with a 404.
+// TRLC-LINKS: REQ-BRD-015
+func TestJobsAnswerAGet(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", http.NotFound)
+	for _, r := range (&Service{}).Routes() {
+		mux.HandleFunc(r.Pattern, r.Handler)
+	}
+	for _, path := range []string{"/api/usercal/zero", "/api/usercal/point"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodPost || !strings.Contains(rec.Body.String(), "POST") {
+			t.Errorf("GET %s: %d %q", path, rec.Code, rec.Body)
+		}
+	}
+}

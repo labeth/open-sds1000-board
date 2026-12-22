@@ -664,7 +664,17 @@ func (s *Service) Routes() []Route {
 		{"DELETE /api/usercal", s.del},
 		{"POST /api/usercal/zero", s.zero},
 		{"POST /api/usercal/point", s.point},
+		{"GET /api/usercal/zero", postOnly},
+		{"GET /api/usercal/point", postOnly},
 	}
+}
+
+// postOnly answers a job's address opened in a browser, which found nothing
+// there: the job starts with a POST.
+// TRLC-LINKS: REQ-BRD-015
+func postOnly(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Allow", http.MethodPost)
+	fail(w, http.StatusMethodNotAllowed, errors.New(r.URL.Path+" starts a calibration job: send it a POST; GET /api/usercal/progress follows the job, GET /api/usercal is the calibration in force"))
 }
 
 // reply writes v as JSON with status code.
