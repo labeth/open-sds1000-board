@@ -16,7 +16,7 @@ repository. The library is specific to this board, so it is not part of the hard
 | [`analog`](analog) | The analog front end: absolute relay and gain words over SPI, offset DACs, software coupling, probe factor, trigger calibration, and the routing of one channel to both converter paths |
 | [`usercal`](usercal) | A unit's own calibration over the factory file (`user-cal-cml.json` or `user-cal-dl.json`, each scope its own: zeros measured with the inputs shorted, and gain points from known voltages per V/div step), its measurement through the scope's web API and the `/api/usercal` routes both scopes serve |
 | [`cal`](cal) | The unit's `calibration.dat`: checksum, descrambling and every guarded section, with compiled defaults |
-| [`lcd`](lcd) | The 800 × 480 RGB565 LCD through the framebuffer: drawing, workspace rail, screen saver |
+| [`lcd`](lcd) | The 800 × 480 RGB565 LCD through the framebuffer: double buffering, backlight, screenshots of what it shows |
 | [`iface`](iface) | The FPGA register interface: selectors, field layouts, opcodes and word formats |
 | [`settings`](settings) | The settings file: wire format, validation on apply and the deferred saver |
 
