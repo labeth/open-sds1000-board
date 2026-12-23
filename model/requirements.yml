@@ -38,7 +38,7 @@ requirements:
     Parsing tests do not establish coefficient finiteness or physical calibration accuracy.
 - id: REQ-BRD-003
   title: LCD display
-  text: The instrument shall render instrument data with bitmap text and scaled readout labels on an 800 by 480 RGB565
+  text: The instrument shall render instrument data with text and scaled readout labels on an 800 by 480 RGB565
     little-endian surface, export screen images, and present complete back buffers through the Linux framebuffer interface.
   status: implemented
   realizes:
@@ -206,8 +206,9 @@ requirements:
 - id: REQ-BRD-012
   title: LCD task workspaces
   text: The instrument shall switch between the SCOPE, BUS, SPECTRUM, MEASURE and COMPARE workspaces with F1-F5 while
-    no settings sheet is open, show them as a pictogram rail at most 30 px wide at the right edge of the LCD with the
-    active one highlighted, and show the active workspace's next view when its key is pressed again.
+    no settings sheet is open, show them as a rail of their names at most 36 px wide at the right edge of the
+    LCD with the active one highlighted, and show the active workspace's other view, or the list of its views,
+    when its key is pressed again.
   status: implemented
   realizes:
   - CAP-BRD-DISPLAY

@@ -14,7 +14,7 @@ import (
 // updateGolden rewrites testdata/golden from the current render (commit the
 // PNGs with the change that caused them):
 //
-//	go test ./internal/lcd -run Golden -update-golden
+//	go test ./lcd -run Golden -update-golden
 var updateGolden = flag.Bool("update-golden", false, "rewrite testdata/golden/*.png from the current render")
 
 // The panel shows the core's golden scenes as the core renders them: drawn
@@ -25,7 +25,7 @@ func TestGolden(t *testing.T) {
 	if Screen.W != W || Screen.H != H {
 		t.Fatalf("the renderer's screen is %dx%d, the panel %dx%d", Screen.W, Screen.H, W, H)
 	}
-	for _, s := range rendertest.Scenes() {
+	for _, s := range rendertest.ShellScenes() {
 		t.Run(s.Name, func(t *testing.T) {
 			back := NewBackBuffer()
 			if len(back.Pix) != pageBytes {

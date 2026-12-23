@@ -4,9 +4,9 @@
 // internal firmware paths are not ours to write; the boot anchor remounts
 // the stick read-write, and the OTA agent keeps its state and logs there
 // too). The setup, its file format and its loader, saver, slots, collect
-// and apply are the core's (open-dso-core/settings); the files keep the
-// bytes they always had (ADR-HAL-SETTINGS-FORMAT-KEPT). Storage is the
-// board's hal.Storage over that directory.
+// and apply are the core's (open-dso-core/settings,
+// ADR-HAL-SETTINGS-FORMAT). Storage is the board's hal.Storage over that
+// directory.
 // ENGMODEL-OWNER-UNIT: FU-BRD-SETTINGS
 package settings
 
@@ -53,8 +53,8 @@ const Version = core.Version
 func PathIn(otaDir string) string { return filepath.Join(otaDir, core.FileKey) }
 
 // Storage is the board's storage: the settings file and the setups
-// (setup03.json, named files) in one directory, written as the files have
-// always been (temporary file, fsync, rename). Captures have no directory
+// (setup03.json, named files) in one directory, each written to a temporary
+// file, synced and renamed. Captures have no directory
 // of their own (the hardcopy goes to the U-disk's root); Cal names the
 // calibration the front end runs on.
 type Storage struct {
