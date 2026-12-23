@@ -25,7 +25,7 @@ architecture:
   - id: FU-BRD-LCD
     name: LCD rendering
     group: FG-BRD
-    prose: RGB565 framebuffer, double buffering, the drawn views, the workspace rail and the screen saver. (lcd/)
+    prose: RGB565 framebuffer and double buffering for the pictures the core draws. (lcd/)
     tags:
     - package:lcd
   - id: FU-BRD-IFACE
@@ -53,8 +53,7 @@ architecture:
         cannot be read.
     - id: CAP-BRD-DISPLAY
       kind: capability
-      note: Draw the instrument on the 800 by 480 LCD through the framebuffer, with the workspace rail and the screen
-        saver.
+      note: Present the pictures the core draws on the 800 by 480 LCD through the framebuffer.
     - id: CAP-BRD-SETTINGS
       kind: capability
       note: Keep the instrument settings in a versioned file and normalize them before they reach the hardware.
