@@ -4,6 +4,8 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  # by hand (or gh workflow run): against the core's main as it is now
+  workflow_dispatch:
 
 permissions:
   contents: read
