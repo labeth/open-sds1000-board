@@ -225,6 +225,18 @@ func (f *FrontEnd) Zoom(ch int) int {
 	return Detents[f.idx[ch&1]].Zoom
 }
 
+// ZoomAt is the display zoom of the step at vdiv volts/div at the BNC (1, 2 or
+// 5; 1 off the ladder): the converter's codes there are of the analog range
+// vdiv times it.
+// TRLC-LINKS: REQ-BRD-001
+func (f *FrontEnd) ZoomAt(vdiv float64) int {
+	idx, ok := PlanVdiv(vdiv)
+	if !ok {
+		return 1
+	}
+	return Detents[idx].Zoom
+}
+
 // VdivsV is the V/div ladder at the BNC.
 // TRLC-LINKS: REQ-BRD-001
 func VdivsV() []float64 {

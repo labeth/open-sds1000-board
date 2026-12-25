@@ -149,6 +149,15 @@ func TestPlanVdiv(t *testing.T) {
 
 // TRLC-LINKS: REQ-BRD-001
 func TestZoomAndAnalogVdiv(t *testing.T) {
+	f := New(nil, nil, nil)
+	for _, c := range []struct {
+		vdiv float64
+		want int
+	}{{.002, 5}, {.005, 2}, {.01, 1}, {1, 1}, {.3, 1}} {
+		if got := f.ZoomAt(c.vdiv); got != c.want {
+			t.Errorf("%g V/div: zoom %d, want %d", c.vdiv, got, c.want)
+		}
+	}
 	// 2 mV and 5 mV run the 10 mV analog range with display zoom.
 	if Vdiv(0) != 0.010 || Detents[0].Zoom != 5 {
 		t.Fatalf("2mV: analog=%v zoom=%d", Vdiv(0), Detents[0].Zoom)
