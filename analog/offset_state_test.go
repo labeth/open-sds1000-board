@@ -120,3 +120,25 @@ func TestAFailedWriteIsWrittenAgain(t *testing.T) {
 		t.Error("written twice")
 	}
 }
+
+// The offsets offered are the ones the range takes, behind a probe too, and 0 V
+// is one of them. (The attenuated ranges offered about -553 to +102 V.)
+// TRLC-LINKS: REQ-BRD-007
+func TestOffsetsOfferedAreTheRanges(t *testing.T) {
+	f := New(&fakeTr{}, func(time.Duration) {}, nil)
+	for _, probe := range []float64{1, 10} {
+		f.SetProbe(0, probe)
+		for _, c := range []struct{ vdiv, most float64 }{{.1, 1.6}, {1, 40}} {
+			if err := f.SetVdivV(0, c.vdiv); err != nil {
+				t.Fatal(err)
+			}
+			g, most := f.OffsetGrid(0), c.most*probe
+			if g.Max > most+1e-9 || g.Min < -most-1e-9 || g.Max < most-2*g.Step || g.Min > -most+2*g.Step {
+				t.Errorf("%g V/div %gx: %g to %g V offered, want +-%g", c.vdiv, probe, g.Min, g.Max, most)
+			}
+			if z := g.Snap(0); math.Abs(z) > 1e-9 {
+				t.Errorf("%g V/div %gx: 0 V snaps to %g", c.vdiv, probe, z)
+			}
+		}
+	}
+}

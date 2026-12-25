@@ -5,6 +5,7 @@ package analog
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/labeth/open-dso-core/hal"
 )
@@ -148,12 +149,19 @@ func (f *FrontEnd) Ladder(ch int) []hal.Step {
 }
 
 // OffsetGrid is one offset DAC step at the probe tip on the current detent,
-// and the offsets the DAC's ends give.
+// and the offsets the detent's range takes, where the DAC reaches them.
 // TRLC-LINKS: REQ-BRD-007
 func (f *FrontEnd) OffsetGrid(ch int) hal.Grid {
 	p := f.ProbeFactor(ch)
-	lo, hi := f.OffsetVolts(ch, 0xFFFF)*p, f.OffsetVolts(ch, 0)*p
-	return hal.Grid{Step: (hi - lo) / 0xFFFF, Min: lo, Max: hi}
+	lo, hi := f.OffsetVolts(ch, 0xFFFF), f.OffsetVolts(ch, 0)
+	step := (hi - lo) / 0xFFFF
+	f.mu.Lock()
+	reach := f.reachLocked(ch&1, f.idx[ch&1], math.Inf(1))
+	f.mu.Unlock()
+	if step > 0 {
+		reach = math.Floor(reach/step+1e-6) * step // 0 V stays on the grid
+	}
+	return hal.Grid{Step: step * p, Min: max(lo, -reach) * p, Max: min(hi, reach) * p}
 }
 
 // Couplings lists the couplings: the relay stays in DC; AC and GND are done
