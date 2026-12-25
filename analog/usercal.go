@@ -198,17 +198,58 @@ func (u *UserCal) WithZeros(vdiv, c1, c2 float64) (*UserCal, error) {
 	return out, out.check()
 }
 
-// WithGain is u (nil: empty) with channel ch's gain factor at vdiv set to
-// k, other steps kept; the other channel's factor there stays (1 if new).
+// RangeVdiv is the V/div of the analog range the step at vdiv runs: its own,
+// or 10 mV/div for the 2 and 5 mV/div steps, which are that range drawn larger.
+// TRLC-LINKS: REQ-BRD-015, REQ-BRD-001
+func RangeVdiv(vdiv float64) float64 {
+	if idx, ok := PlanVdiv(vdiv); ok {
+		return Detents[analogDetent(idx)].VdivV
+	}
+	return vdiv
+}
+
+// onRanges is g with one entry a range, at the range's V/div: of several
+// steps' the range's own, which is the one applied (SetUserCal).
+// TRLC-LINKS: REQ-BRD-015
+func (g *GainFactors) onRanges() *GainFactors {
+	out := &GainFactors{}
+	for i, v := range g.VdivV {
+		j := stepIndex(&out.VdivV, RangeVdiv(v), &out.C1, &out.C2)
+		out.C1[j], out.C2[j] = g.C1[i], g.C2[i]
+	}
+	return out
+}
+
+// GainAt is u's gain factor for channel ch's readings at vdiv, its range's (1
+// without one).
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) GainAt(ch int, vdiv float64) float64 {
+	if u == nil || u.Gain == nil {
+		return 1
+	}
+	g, want := u.Gain.onRanges(), RangeVdiv(vdiv)
+	for i, v := range g.VdivV {
+		if math.Abs(v-want) <= 1e-9*want {
+			return [2]float64{g.C1[i], g.C2[i]}[ch&1]
+		}
+	}
+	return 1
+}
+
+// WithGain is u (nil: empty) with channel ch's gain factor on the range of
+// vdiv set to k, other ranges kept; the other channel's factor there stays (1
+// if new). The steps of one range have one factor, the newest: a measurement
+// at 2 mV/div is one of the 10 mV/div range.
 // TRLC-LINKS: REQ-BRD-015
 func (u *UserCal) WithGain(ch int, vdiv, k float64) (*UserCal, error) {
 	out := u.clone()
 	if out.Gain == nil {
 		out.Gain = &GainFactors{}
 	}
-	g := out.Gain
+	g := out.Gain.onRanges()
+	out.Gain = g
 	n := len(g.VdivV)
-	i := stepIndex(&g.VdivV, vdiv, &g.C1, &g.C2)
+	i := stepIndex(&g.VdivV, RangeVdiv(vdiv), &g.C1, &g.C2)
 	if len(g.VdivV) > n { // a new step: the other channel's factor is 1
 		g.C1[i], g.C2[i] = 1, 1
 	}
@@ -244,8 +285,8 @@ func (u *UserCal) WithOffsetScales(vdiv, c1, c2 float64) (*UserCal, error) {
 	return out, out.check()
 }
 
-// WithPoint is u (nil: empty) with point p added and p's step's gain
-// factor on p's channel the fit through that step's points: the factor k
+// WithPoint is u (nil: empty) with point p added and p's range's gain
+// factor on p's channel the fit through that range's points: the factor k
 // making k times the factory reading nearest the true volts in least
 // squares, Σ true·read / Σ read².
 // TRLC-LINKS: REQ-BRD-015
@@ -254,7 +295,7 @@ func (u *UserCal) WithPoint(p GainPoint) (*UserCal, error) {
 	out.Points = append(out.Points, p)
 	var tr, rr float64
 	for _, q := range out.Points {
-		if q.Ch == p.Ch && math.Abs(q.VdivV-p.VdivV) <= 1e-9*p.VdivV {
+		if q.Ch == p.Ch && sameRange(q.VdivV, p.VdivV) {
 			tr += q.TrueV * q.ReadV
 			rr += q.ReadV * q.ReadV
 		}
@@ -268,7 +309,14 @@ func (u *UserCal) WithPoint(p GainPoint) (*UserCal, error) {
 	return out.WithGain(p.Ch-1, p.VdivV, tr/rr)
 }
 
-// PointsAt is u's points on channel ch (1 or 2) at vdiv.
+// sameRange reports two steps on one analog range.
+// TRLC-LINKS: REQ-BRD-015
+func sameRange(a, b float64) bool {
+	a, b = RangeVdiv(a), RangeVdiv(b)
+	return math.Abs(a-b) <= 1e-9*b
+}
+
+// PointsAt is u's points on channel ch (1 or 2) on the range of vdiv.
 // TRLC-LINKS: REQ-BRD-015
 func (u *UserCal) PointsAt(ch int, vdiv float64) []GainPoint {
 	if u == nil {
@@ -276,7 +324,7 @@ func (u *UserCal) PointsAt(ch int, vdiv float64) []GainPoint {
 	}
 	var out []GainPoint
 	for _, q := range u.Points {
-		if q.Ch == ch && math.Abs(q.VdivV-vdiv) <= 1e-9*vdiv {
+		if q.Ch == ch && sameRange(q.VdivV, vdiv) {
 			out = append(out, q)
 		}
 	}

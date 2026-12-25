@@ -503,26 +503,12 @@ func MeasurePoint(ctx context.Context, sc Scope, fe Front, u *analog.UserCal, ch
 			}
 			out = append(out, PointResult{
 				GainPoint: p, ErrorPct: (read/trueV - 1) * 100,
-				Factor: gainOf(u, ch, v), Points: len(u.PointsAt(ch+1, v)),
+				Factor: u.GainAt(ch, v), Points: len(u.PointsAt(ch+1, v)),
 			})
 		}
 	}
 	report.tell("Gain calibration: done", 1)
 	return u, out, nil
-}
-
-// gainOf is u's factor on channel ch at vdiv (1 without one).
-// TRLC-LINKS: REQ-BRD-015
-func gainOf(u *analog.UserCal, ch int, vdiv float64) float64 {
-	if u == nil || u.Gain == nil {
-		return 1
-	}
-	for i, v := range u.Gain.VdivV {
-		if math.Abs(v-vdiv) <= 1e-9*vdiv {
-			return [2]float64{u.Gain.C1[i], u.Gain.C2[i]}[ch&1]
-		}
-	}
-	return 1
 }
 
 // PointSummary is a gain measurement's result as the screen shows it: at

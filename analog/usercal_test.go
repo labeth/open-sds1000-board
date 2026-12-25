@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/labeth/open-sds1000-board/cal"
 )
@@ -197,5 +198,39 @@ func TestUserOffsetScale(t *testing.T) {
 	f.SetUserCal(nil, nil, "")
 	if got := f.OffsetK(0); got != base {
 		t.Errorf("without the calibration: %g, want %g", got, base)
+	}
+}
+
+// The 2, 5 and 10 mV/div steps are one range with one gain factor: a point
+// measured at any of them counts for all three, fitted with the others', and a
+// factor of the 10 mV/div step kept before does not hide it. (Each step had its
+// own entry, and the 10 mV/div one was the one used.)
+// TRLC-LINKS: REQ-BRD-015
+func TestOneGainFactorARange(t *testing.T) {
+	u, err := (*UserCal)(nil).WithGain(0, .01, 1.02)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, err = u.WithPoint(GainPoint{Ch: 1, VdivV: .002, TrueV: .0101, ReadV: .01}); err != nil {
+		t.Fatal(err)
+	}
+	f := New(&fakeTr{}, func(time.Duration) {}, nil)
+	f.SetUserCal(u, nil, "cal")
+	for _, v := range []float64{.002, .005, .01} {
+		if got := f.UserGainAt(0, v); math.Abs(got-1.01) > 1e-9 || math.Abs(u.GainAt(0, v)-got) > 1e-9 {
+			t.Errorf("%g V/div: factor %g in use, %g stated, want 1.01", v, got, u.GainAt(0, v))
+		}
+		if got := u.GainAt(1, v); got != 1 {
+			t.Errorf("%g V/div: C2's factor %g", v, got)
+		}
+	}
+	if u, err = u.WithPoint(GainPoint{Ch: 1, VdivV: .01, TrueV: .0103, ReadV: .01}); err != nil {
+		t.Fatal(err)
+	}
+	if got := u.GainAt(0, .005); math.Abs(got-1.02) > 1e-9 || len(u.PointsAt(1, .005)) != 2 {
+		t.Errorf("a point at 2 mV/div and one at 10: factor %g of %d points, want 1.02 of 2", got, len(u.PointsAt(1, .005)))
+	}
+	if got := u.GainAt(0, .02); got != 1 {
+		t.Errorf("20 mV/div, a range of its own: %g", got)
 	}
 }
