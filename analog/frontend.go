@@ -115,6 +115,7 @@ type FrontEnd struct {
 	quad, quadDue bool
 	quadCh        int
 	mirrors       [2]bool // a path whose offset DAC holds the other channel's offset (stageOther)
+	was           written // what the last Flush put on the hardware
 
 	stage       func(ch int, code uint16)              // offset-DAC stager (engine.SetOffsetDAC)
 	onOffV      func(ch int, offV float64)             // applied-offset-volts hook (engine trigger reference)
@@ -133,6 +134,14 @@ type FrontEnd struct {
 	userCalFile string                                 // its file's name, for CalSource
 }
 
+// written is what a relay and gain write put on the hardware.
+type written struct {
+	idx    [2]int
+	bwl    [2]bool
+	quad   bool
+	quadCh int
+}
+
 // New seeds both channels' shadows to the boot detent WITHOUT emitting —
 // the inherited analog state stays untouched until the first user change
 // (spec 06 §4.4 startup rule; an unseeded emit collapses the other
@@ -145,7 +154,7 @@ func New(tr Transport, sleep func(time.Duration), tab *cal.Table) *FrontEnd {
 	if tab == nil {
 		tab = cal.Defaults()
 	}
-	f := &FrontEnd{tr: tr, sleep: sleep, tab: tab, idx: [2]int{BootDetent, BootDetent}, probe: [2]float64{1, 1}}
+	f := &FrontEnd{tr: tr, sleep: sleep, tab: tab, idx: [2]int{BootDetent, BootDetent}, probe: [2]float64{1, 1}, was: written{idx: [2]int{BootDetent, BootDetent}}}
 	for ch, c := range fileTrigCal(tab) {
 		if c.CPV != 0 {
 			for d := range numDetents {
@@ -661,6 +670,7 @@ func (f *FrontEnd) Flush() (wrote bool, err error) {
 		f.mu.Unlock()
 		return true, err
 	}
+	f.was = written{idx: f.idx, bwl: f.bwl, quad: f.quad, quadCh: f.quadCh}
 	f.mu.Unlock()
 	for ch := range due {
 		if due[ch] && (!quad || ch == qch) {
@@ -678,6 +688,38 @@ func (f *FrontEnd) Flush() (wrote bool, err error) {
 		f.stageOther(qch, reReq)
 	}
 	return true, nil
+}
+
+// Revert gives up what Flush could not write: the detents, the bandwidth limits
+// and the one-channel mode are those the hardware has again, and nothing is due.
+// changed reports a V/div or a bandwidth limit asked for and not had. The relays
+// may have taken a word whose gains failed, so they are written once more,
+// whether they answer or not.
+// TRLC-LINKS: REQ-BRD-001, REQ-BRD-007
+func (f *FrontEnd) Revert() (changed bool) {
+	f.mu.Lock()
+	if !f.dirty {
+		f.mu.Unlock()
+		return false
+	}
+	changed = f.idx != f.was.idx || f.bwl != f.was.bwl
+	f.idx, f.bwl, f.quad, f.quadCh = f.was.idx, f.was.bwl, f.was.quad, f.was.quadCh
+	due := f.vdivDue
+	f.dirty, f.quadDue, f.vdivDue = false, false, [2]bool{}
+	for ch := range due {
+		if due[ch] {
+			f.offReqV[ch] = f.reachLocked(ch, f.idx[ch], f.offReqV[ch])
+		}
+	}
+	_ = f.applyLocked()
+	idx, reReq, quad, qch := f.idx, f.offReqV, f.quad, f.quadCh
+	f.mu.Unlock()
+	for ch := range due {
+		if due[ch] && (!quad || ch == qch) { // an offset set since was worked out on the detent given up
+			f.vdivApplied(ch, idx[ch], reReq[ch])
+		}
+	}
+	return changed
 }
 
 // vdivApplied tells the engine of channel ch's applied detent idx and
