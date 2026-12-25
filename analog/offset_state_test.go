@@ -3,6 +3,7 @@
 package analog
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -75,5 +76,47 @@ func TestOffsetSetWithItsRange(t *testing.T) {
 	c.VoltsDiv, c.OffsetV = 1, 10
 	if got, err := f.Set(0, c); err != nil || got.OffsetV != 10 {
 		t.Errorf("%+v, %v; want 10 V", got, err)
+	}
+}
+
+// failingTr is a front end's SPI that fails while down.
+type failingTr struct {
+	fakeTr
+	down bool
+}
+
+func (t *failingTr) WriteGain(ch2, ch1 uint8) error {
+	if t.down {
+		return errors.New("spi: input/output error")
+	}
+	return t.fakeTr.WriteGain(ch2, ch1)
+}
+
+// A write the front end's SPI refused is written again, the offset's DAC with
+// it: the range set is the range the hardware runs.
+// TRLC-LINKS: REQ-BRD-001, REQ-BRD-007
+func TestAFailedWriteIsWrittenAgain(t *testing.T) {
+	tr := &failingTr{}
+	f := New(tr, func(time.Duration) {}, nil)
+	staged := 0
+	f.OnOffset(func(int, uint16) { staged++ })
+	if _, err := f.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetVdivV(0, .1); err != nil {
+		t.Fatal(err)
+	}
+	tr.down, tr.ops, staged = true, nil, 0
+	for range 2 {
+		if _, err := f.Flush(); err == nil || !f.Pending() || staged != 0 {
+			t.Fatalf("a failed write: %v, due %v, %d offsets staged", err, f.Pending(), staged)
+		}
+	}
+	tr.down, tr.ops = false, nil
+	if wrote, err := f.Flush(); !wrote || err != nil || f.Pending() || len(tr.ops) == 0 || staged != 1 {
+		t.Errorf("then: wrote %v, %v, due %v, %d words, %d offsets staged", wrote, err, f.Pending(), len(tr.ops), staged)
+	}
+	if wrote, _ := f.Flush(); wrote {
+		t.Error("written twice")
 	}
 }

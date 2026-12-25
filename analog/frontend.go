@@ -654,11 +654,14 @@ func (f *FrontEnd) Flush() (wrote bool, err error) {
 	if quad {
 		f.mirrors[1-qch] = true
 	}
-	err = f.applyLocked()
-	f.mu.Unlock()
-	if err != nil {
+	if err = f.applyLocked(); err != nil {
+		// Not on the hardware: due again, with the offsets that follow it.
+		f.dirty, f.quadDue, f.mirrors = true, quadDue, was
+		f.vdivDue = due
+		f.mu.Unlock()
 		return true, err
 	}
+	f.mu.Unlock()
 	for ch := range due {
 		if due[ch] && (!quad || ch == qch) {
 			f.vdivApplied(ch, idx[ch], reReq[ch])
