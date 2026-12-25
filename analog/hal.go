@@ -116,9 +116,11 @@ func (f *FrontEnd) Preview(ch int, c hal.Channel) (hal.Channel, error) {
 		idx = i
 	}
 	if c.OffsetV != cur.OffsetV {
-		limit := offsetTierRangeV(idx)
-		offV = math.Max(-limit, math.Min(limit, c.OffsetV/p))
+		offV = c.OffsetV / p
 	}
+	f.mu.Lock()
+	offV = f.reachLocked(ch, idx, offV) // the offset kept too: the new detent's tier may not reach it
+	f.mu.Unlock()
 	if c.Coupling != cur.Coupling {
 		if m := int(c.Coupling); m < CplDC || m > CplGND {
 			return cur, hal.Refuse("coupling", fmt.Sprintf("analog: bad coupling ch=%d mode=%d", ch, m))
@@ -147,12 +149,19 @@ func (f *FrontEnd) Ladder(ch int) []hal.Step {
 }
 
 // OffsetGrid is one offset DAC step at the probe tip on the current detent,
-// and the offsets the DAC's ends give.
+// and the offsets the detent's range takes, where the DAC reaches them.
 // TRLC-LINKS: REQ-BRD-007
 func (f *FrontEnd) OffsetGrid(ch int) hal.Grid {
 	p := f.ProbeFactor(ch)
-	lo, hi := f.OffsetVolts(ch, 0xFFFF)*p, f.OffsetVolts(ch, 0)*p
-	return hal.Grid{Step: (hi - lo) / 0xFFFF, Min: lo, Max: hi}
+	lo, hi := f.OffsetVolts(ch, 0xFFFF), f.OffsetVolts(ch, 0)
+	step := (hi - lo) / 0xFFFF
+	f.mu.Lock()
+	reach := f.reachLocked(ch&1, f.idx[ch&1], math.Inf(1))
+	f.mu.Unlock()
+	if step > 0 {
+		reach = math.Floor(reach/step+1e-6) * step // 0 V stays on the grid
+	}
+	return hal.Grid{Step: step * p, Min: max(lo, -reach) * p, Max: min(hi, reach) * p}
 }
 
 // Couplings lists the couplings: the relay stays in DC; AC and GND are done
@@ -223,6 +232,18 @@ func (f *FrontEnd) Zoom(ch int) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return Detents[f.idx[ch&1]].Zoom
+}
+
+// ZoomAt is the display zoom of the step at vdiv volts/div at the BNC (1, 2 or
+// 5; 1 off the ladder): the converter's codes there are of the analog range
+// vdiv times it.
+// TRLC-LINKS: REQ-BRD-001
+func (f *FrontEnd) ZoomAt(vdiv float64) int {
+	idx, ok := PlanVdiv(vdiv)
+	if !ok {
+		return 1
+	}
+	return Detents[idx].Zoom
 }
 
 // VdivsV is the V/div ladder at the BNC.
