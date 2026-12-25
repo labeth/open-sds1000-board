@@ -5,7 +5,6 @@ package analog
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"github.com/labeth/open-dso-core/hal"
 )
@@ -116,9 +115,11 @@ func (f *FrontEnd) Preview(ch int, c hal.Channel) (hal.Channel, error) {
 		idx = i
 	}
 	if c.OffsetV != cur.OffsetV {
-		limit := offsetTierRangeV(idx)
-		offV = math.Max(-limit, math.Min(limit, c.OffsetV/p))
+		offV = c.OffsetV / p
 	}
+	f.mu.Lock()
+	offV = f.reachLocked(ch, idx, offV) // the offset kept too: the new detent's tier may not reach it
+	f.mu.Unlock()
 	if c.Coupling != cur.Coupling {
 		if m := int(c.Coupling); m < CplDC || m > CplGND {
 			return cur, hal.Refuse("coupling", fmt.Sprintf("analog: bad coupling ch=%d mode=%d", ch, m))

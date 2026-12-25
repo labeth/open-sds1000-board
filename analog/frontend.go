@@ -280,9 +280,9 @@ func (f *FrontEnd) SetOffsetV(ch int, volts float64) { f.SetOffset(ch, volts) }
 // TRLC-LINKS: REQ-BRD-007
 func (f *FrontEnd) SetOffset(ch int, volts float64) uint16 {
 	ch &= 1
-	vd, _ := f.offsetZeroAndDetent(ch)
-	limit := offsetTierRangeV(vd)
-	volts = math.Max(-limit, math.Min(limit, volts))
+	f.mu.Lock()
+	volts = f.reachLocked(ch, f.idx[ch], volts)
+	f.mu.Unlock()
 	code := f.OffsetCode(ch, volts)
 	f.mu.Lock()
 	f.offReqV[ch], f.offSet[ch] = volts, true
@@ -303,6 +303,19 @@ func (f *FrontEnd) SetOffset(ch int, volts float64) uint16 {
 		f.onOffV(ch, f.OffsetVolts(ch, code)) // keep the trigger reference current
 	}
 	return code
+}
+
+// reachLocked is an offset of volts as far as channel ch's DAC gives it on
+// detent vd: within the tier's range (offsetTierRangeV), which a user's slope
+// steeper than the tier's shortens, as the code's excursion is clamped
+// (offsetCode). f.mu held.
+// TRLC-LINKS: REQ-BRD-007
+func (f *FrontEnd) reachLocked(ch, vd int, volts float64) float64 {
+	limit := offsetTierRangeV(vd)
+	if k := f.slopeLocked(ch, vd) / offsetSlope(vd); k > 1 {
+		limit /= k
+	}
+	return math.Max(-limit, math.Min(limit, volts))
 }
 
 // OffsetReqV returns the last requested offset volts for a channel.
@@ -594,7 +607,8 @@ func (f *FrontEnd) ChannelState(ch int) (offV float64, cpl int, probe float64, b
 // go to the hardware at the owner's next Flush; then the engine's trigger
 // map hears the new range and the offset DAC code is re-derived against
 // the new detent's calibrated zero and re-staged (the input-referred offset
-// must survive a range change).
+// must survive a range change). An offset the new detent's tier does not reach
+// is taken to its end here, so that the state says what the DAC will give.
 // TRLC-LINKS: REQ-BRD-001, REQ-BRD-007
 func (f *FrontEnd) SetVdiv(ch, idx int) error {
 	if ch < 0 || ch > 1 || idx < 0 || idx >= len(Detents) {
@@ -602,6 +616,7 @@ func (f *FrontEnd) SetVdiv(ch, idx int) error {
 	}
 	f.mu.Lock()
 	f.idx[ch] = idx
+	f.offReqV[ch] = f.reachLocked(ch, idx, f.offReqV[ch])
 	f.dirty, f.vdivDue[ch], f.emitted = true, true, true
 	f.mu.Unlock()
 	return nil
