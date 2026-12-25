@@ -114,6 +114,7 @@ type FrontEnd struct {
 	// quadDue: it changed since the last Flush.
 	quad, quadDue bool
 	quadCh        int
+	mirrors       [2]bool // a path whose offset DAC holds the other channel's offset (stageOther)
 
 	stage       func(ch int, code uint16)              // offset-DAC stager (engine.SetOffsetDAC)
 	onOffV      func(ch int, offV float64)             // applied-offset-volts hook (engine trigger reference)
@@ -648,6 +649,11 @@ func (f *FrontEnd) Flush() (wrote bool, err error) {
 	idx, reReq := f.idx, f.offReqV // unset requests 0 V
 	quad, qch, quadDue := f.quad, f.quadCh, f.quadDue
 	f.quadDue = false
+	was := f.mirrors // which path held the other's offset
+	f.mirrors = [2]bool{}
+	if quad {
+		f.mirrors[1-qch] = true
+	}
 	err = f.applyLocked()
 	f.mu.Unlock()
 	if err != nil {
@@ -660,11 +666,13 @@ func (f *FrontEnd) Flush() (wrote bool, err error) {
 	}
 	// the other path follows the shown channel's detent and offset, and
 	// takes its own back when the mode ends
-	switch o := 1 - qch; {
-	case quad && (quadDue || due[0] || due[1]):
+	for ch := range was {
+		if was[ch] && !due[ch] && (!quad || ch == qch) {
+			f.vdivApplied(ch, idx[ch], reReq[ch])
+		}
+	}
+	if quad && (quadDue || due[0] || due[1]) {
 		f.stageOther(qch, reReq)
-	case quadDue:
-		f.vdivApplied(o, idx[o], reReq[o])
 	}
 	return true, nil
 }
