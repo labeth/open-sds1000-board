@@ -664,9 +664,13 @@ func (f *FrontEnd) Flush() (wrote bool, err error) {
 	if quad {
 		f.mirrors[1-qch] = true
 	}
+	offDue := f.offDue
+	for ch := range was { // the other's code until vdivApplied
+		f.offDue[ch] = f.offDue[ch] || (was[ch] && !f.mirrors[ch])
+	}
 	if err = f.applyLocked(); err != nil {
 		// Not on the hardware: due again, with the offsets that follow it.
-		f.dirty, f.quadDue, f.mirrors = true, quadDue, was
+		f.dirty, f.quadDue, f.mirrors, f.offDue = true, quadDue, was, offDue
 		f.vdivDue = due
 		f.mu.Unlock()
 		return true, err
@@ -749,11 +753,13 @@ func (f *FrontEnd) vdivApplied(ch, idx int, reReq float64) {
 // StagedOffsetV is OffsetVolts of the code staged for channel ch. From a V/div
 // change to its Flush that is the detent before's, whose zero is another: the
 // offset is then what the code for the new detent will give, not the old code
-// read on it (0.26 V off from 5 V to 500 mV a division).
+// read on it (0.26 V off from 5 V to 500 mV a division). A path that mirrors the
+// shown channel's offset (stageOther) holds that one's code, on that one's scale:
+// its own offset is the one asked for.
 // TRLC-LINKS: REQ-BRD-007
 func (f *FrontEnd) StagedOffsetV(ch int, code uint16) float64 {
 	f.mu.Lock()
-	due, req := f.offDue[ch&1], f.offReqV[ch&1]
+	due, req := f.offDue[ch&1] || f.mirrors[ch&1], f.offReqV[ch&1]
 	f.mu.Unlock()
 	if due {
 		code = f.OffsetCode(ch, req)

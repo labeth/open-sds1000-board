@@ -2,7 +2,10 @@
 
 package analog
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // The one-channel mode's relay word (DL+ spec 06 section 5, CML+ spec 06
 // section 3): bit 7 of both channel bytes set for C1, clear for C2, the
@@ -79,5 +82,30 @@ func TestQuadRelayAndMirror(t *testing.T) {
 	}
 	if on, ch := fe.Quad(); !on || ch != 1 {
 		t.Fatalf("Quad() = %v %d", on, ch)
+	}
+}
+
+// With one channel on, the other's offset DAC mirrors the shown channel's, on its scale: its
+// own offset is still the one asked for, until and after the mode's end.
+// TRLC-LINKS: REQ-BRD-007, REQ-BRD-014
+func TestTheHiddenChannelKeepsItsOffset(t *testing.T) {
+	fe := newFE(&fakeTr{})
+	var dac [2]uint16
+	fe.OnOffset(func(ch int, code uint16) { dac[ch] = code })
+	if err := setVdiv(fe, 0, 5); err != nil { // C1 100 mV/div, C2 1 V/div
+		t.Fatal(err)
+	}
+	fe.SetOffset(0, 1)
+	fe.SetOffset(1, -2)
+	for _, on := range []bool{true, false} {
+		fe.SetQuad(on, 0)
+		if _, err := fe.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		for ch, want := range [2]float64{1, -2} {
+			if got := fe.StagedOffsetV(ch, dac[ch]); math.Abs(got-want) > .011 {
+				t.Errorf("one channel on %v: C%d's offset reads %.3f V, asked for %g", on, ch+1, got, want)
+			}
+		}
 	}
 }
