@@ -83,7 +83,18 @@ func OpenFB() (*FB, error) {
 	if err := fbIoctl(fd, fbioGetVScreenInfo, unsafe.Pointer(&fb.vinfo[0])); err != nil { //nolint:gosec // the ioctl fills the fb_var_screeninfo bytes
 		fb.panOK = false
 	}
+	fb.cur = fb.shownPage()
 	return fb, nil
+}
+
+// shownPage is the page the panel shows by the screen's settings as read: the
+// start screen may have left it at the second one.
+// TRLC-LINKS: REQ-BRD-003
+func (fb *FB) shownPage() int {
+	if fb.pages >= 2 && binary.LittleEndian.Uint32(fb.vinfo[offYoffset:]) >= H {
+		return 1
+	}
+	return 0
 }
 
 // Close releases a temporary framebuffer mapping. The owner must stop drawing
