@@ -67,7 +67,7 @@ func recordMean(ctx context.Context, sc Scope) (mean, spread [2]float64, err err
 	}
 	for ch := range 2 {
 		if len(codes[ch]) == 0 {
-			return mean, spread, fmt.Errorf("input C%d: the record holds no samples", ch+1)
+			return mean, spread, fmt.Errorf("input CH%d: the record holds no samples", ch+1)
 		}
 		var sum, sq float64
 		for _, c := range codes[ch] {
@@ -295,7 +295,7 @@ func MeasureZero(ctx context.Context, sc Scope, fe Front, u *analog.UserCal, rep
 			done += OffsetPoints
 			for ch := range 2 {
 				if math.Abs(m[ch]) > v || sp[ch] > 2 {
-					return nil, nil, fmt.Errorf("input C%d at %g V/div, offset %+g div, reads %.4g V (codes spread %.1f): is the input shorted to ground? Nothing was changed", ch+1, v, sign*OffsetDiv, m[ch], sp[ch])
+					return nil, nil, fmt.Errorf("input CH%d at %g V/div, offset %+g div, reads %.4g V (codes spread %.1f): is the input shorted to ground? Nothing was changed", ch+1, v, sign*OffsetDiv, m[ch], sp[ch])
 				}
 			}
 			at[side], atSE[side] = m, e
@@ -325,7 +325,7 @@ func MeasureZero(ctx context.Context, sc Scope, fe Front, u *analog.UserCal, rep
 		}
 		for ch := range 2 {
 			if math.Abs(mean[ch]) > v/2 || spread[ch] > 2 {
-				return nil, nil, fmt.Errorf("input C%d at %g V/div reads %.4g V (codes spread %.1f): is the input shorted to ground? Nothing was changed", ch+1, v, mean[ch], spread[ch])
+				return nil, nil, fmt.Errorf("input CH%d at %g V/div reads %.4g V (codes spread %.1f): is the input shorted to ground? Nothing was changed", ch+1, v, mean[ch], spread[ch])
 			}
 			r.Was[ch] = fe.ZeroTrimAt(ch, v)
 			// the trim is where a shorted input sits without it: reading
@@ -361,7 +361,7 @@ func MeasureZero(ctx context.Context, sc Scope, fe Front, u *analog.UserCal, rep
 func ZeroSummary(steps []ZeroResult) string {
 	var b strings.Builder
 	b.WriteString("Zero calibration done, inputs shorted: errors in ADC codes, factory > new\n")
-	fmt.Fprintf(&b, "            zero C1      zero C2      offset %g div C1  offset %g div C2\n", OffsetDiv, OffsetDiv)
+	fmt.Fprintf(&b, "            zero CH1     zero CH2     offset %g div CH1 offset %g div CH2\n", OffsetDiv, OffsetDiv)
 	zero := func(r ZeroResult, ch int) string {
 		code := r.VdivV / 25
 		t := fmt.Sprintf("%4.2f > %4.2f", math.Abs(r.Read[ch])/code, r.After[ch]/code)
@@ -491,11 +491,11 @@ func MeasurePoint(ctx context.Context, sc Scope, fe Front, u *analog.UserCal, ch
 		}
 		for _, ch := range chans {
 			if spread[ch] > 3 {
-				return nil, nil, fmt.Errorf("input C%d's codes spread %.1f at %g V/div: the voltage is not steady DC. Nothing was changed", ch+1, spread[ch], v)
+				return nil, nil, fmt.Errorf("input CH%d's codes spread %.1f at %g V/div: the voltage is not steady DC. Nothing was changed", ch+1, spread[ch], v)
 			}
 			read := mean[ch] / fe.UserGainAt(ch, v) // what the factory calibration reads
 			if read == 0 || !analog.GainFactorOK(trueV/read) {
-				return nil, nil, fmt.Errorf("input C%d at %g V/div reads %.4g V for %g V: the voltage, its sign or the input is wrong. Nothing was changed", ch+1, v, read, trueV)
+				return nil, nil, fmt.Errorf("input CH%d at %g V/div reads %.4g V for %g V: the voltage, its sign or the input is wrong. Nothing was changed", ch+1, v, read, trueV)
 			}
 			p := analog.GainPoint{Ch: ch + 1, VdivV: v, TrueV: trueV, ReadV: read, Comment: comment}
 			if u, err = u.WithPoint(p); err != nil {
@@ -520,7 +520,7 @@ func PointSummary(trueV float64, res []PointResult) string {
 	fmt.Fprintf(&b, "Gain calibration done: %g V\n", trueV)
 	b.WriteString("              factory reads   error     factor   points\n")
 	for _, r := range res {
-		fmt.Fprintf(&b, "C%d %-11s %10.4f V  %+6.2f %%   %.4f   %d\n", r.Ch, vdivText(r.VdivV), r.ReadV, r.ErrorPct, r.Factor, r.Points)
+		fmt.Fprintf(&b, "CH%d %-10s %10.4f V  %+6.2f %%   %.4f   %d\n", r.Ch, vdivText(r.VdivV), r.ReadV, r.ErrorPct, r.Factor, r.Points)
 	}
 	b.WriteString("factor: what the factory reading is multiplied by")
 	return b.String()

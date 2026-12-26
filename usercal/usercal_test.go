@@ -196,7 +196,7 @@ func TestMeasureZeroNeedsOpenInputs(t *testing.T) {
 	Settle, DitherSettle = 0, 0
 	s := newFake()
 	s.in[1] = 3.3
-	if u, _, err := MeasureZero(t.Context(), s, s.fe, nil, nil); err == nil || u != nil || !strings.Contains(err.Error(), "C2") {
+	if u, _, err := MeasureZero(t.Context(), s, s.fe, nil, nil); err == nil || u != nil || !strings.Contains(err.Error(), "CH2") {
 		t.Fatalf("a signal on C2 measured: %v, %v", u, err)
 	}
 	if s.rows["ch1.vdiv"] != "1V" {
