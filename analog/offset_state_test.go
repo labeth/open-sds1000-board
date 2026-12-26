@@ -178,3 +178,32 @@ func TestTheStagedOffsetIsOfTheVdivSet(t *testing.T) {
 		t.Errorf("the detents' zeros differ by %g V: no test", misread)
 	}
 }
+
+// An offset turned while a V/div goes to the hardware is the one staged last.
+// TRLC-LINKS: REQ-BRD-001, REQ-BRD-007
+func TestAnOffsetTurnedDuringAVdivStays(t *testing.T) {
+	f := New(&fakeTr{}, func(time.Duration) {}, nil)
+	var dac uint16
+	f.OnOffset(func(ch int, code uint16) {
+		if ch == 0 {
+			dac = code
+		}
+	})
+	f.SetOffset(0, .1)
+	turn := false
+	f.OnVdiv(func(int, float64, float64, float64) {
+		if turn {
+			f.SetOffset(0, .3)
+		}
+	})
+	if err := f.SetVdivV(0, .1); err != nil {
+		t.Fatal(err)
+	}
+	turn = true
+	if _, err := f.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.OffsetVolts(0, dac); math.Abs(got-.3) > .01 {
+		t.Errorf("the DAC gives %.3f V, asked for 0.3", got)
+	}
+}

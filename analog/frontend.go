@@ -98,6 +98,7 @@ func channelByte(idx int, ch2, bwl bool) uint8 {
 // detent's calibrated zero when V/div changes.
 // TRLC-LINKS: REQ-BRD-001, REQ-BRD-007, REQ-BRD-008, REQ-BRD-009, REQ-BRD-010
 type FrontEnd struct {
+	stageMu sync.Mutex // an offset's request read, its code made and staged as one (before mu)
 	mu      sync.Mutex
 	tr      Transport
 	sleep   func(time.Duration)
@@ -292,16 +293,23 @@ func (f *FrontEnd) SetOffsetV(ch int, volts float64) { f.SetOffset(ch, volts) }
 func (f *FrontEnd) SetOffset(ch int, volts float64) uint16 {
 	ch &= 1
 	f.mu.Lock()
-	volts = f.reachLocked(ch, f.idx[ch], volts)
+	f.offReqV[ch], f.offSet[ch] = f.reachLocked(ch, f.idx[ch], volts), true
+	f.mu.Unlock()
+	return f.stageOffset(ch)
+}
+
+// stageOffset stages the DAC code of channel ch's offset as it is asked for
+// now, and returns it. In the one-channel mode the shown channel's goes to
+// both paths; the other channel's own waits for the mode's end (Flush).
+// TRLC-LINKS: REQ-BRD-007, REQ-BRD-014
+func (f *FrontEnd) stageOffset(ch int) uint16 {
+	f.stageMu.Lock()
+	defer f.stageMu.Unlock()
+	f.mu.Lock()
+	volts, quad, qch := f.offReqV[ch], f.quad, f.quadCh
 	f.mu.Unlock()
 	code := f.OffsetCode(ch, volts)
-	f.mu.Lock()
-	f.offReqV[ch], f.offSet[ch] = volts, true
-	quad, qch := f.quad, f.quadCh
-	f.mu.Unlock()
 	if quad && ch != qch {
-		// the one-channel mode holds this path at the shown channel's: the
-		// request takes effect when the mode ends (Flush)
 		return code
 	}
 	if f.stage != nil {
@@ -543,9 +551,11 @@ func (f *FrontEnd) mirrorCode(c int, volts float64) uint16 {
 // stageOther stages, in the one-channel mode on channel c, the other
 // channel's offset DAC as the mirror of c's requested volts req[c].
 // TRLC-LINKS: REQ-BRD-014, REQ-BRD-007
-func (f *FrontEnd) stageOther(c int, req [2]float64) {
+func (f *FrontEnd) stageOther(c int) {
+	f.stageMu.Lock()
+	defer f.stageMu.Unlock()
 	if f.stage != nil {
-		f.stage(1-c&1, f.mirrorCode(c, req[c&1]))
+		f.stage(1-c&1, f.mirrorCode(c, f.OffsetReqV(c)))
 	}
 }
 
@@ -656,7 +666,7 @@ func (f *FrontEnd) Flush() (wrote bool, err error) {
 	f.dirty = false
 	due := f.vdivDue
 	f.vdivDue = [2]bool{}
-	idx, reReq := f.idx, f.offReqV // unset requests 0 V
+	idx := f.idx
 	quad, qch, quadDue := f.quad, f.quadCh, f.quadDue
 	f.quadDue = false
 	was := f.mirrors // which path held the other's offset
@@ -679,18 +689,18 @@ func (f *FrontEnd) Flush() (wrote bool, err error) {
 	f.mu.Unlock()
 	for ch := range due {
 		if due[ch] && (!quad || ch == qch) {
-			f.vdivApplied(ch, idx[ch], reReq[ch])
+			f.vdivApplied(ch, idx[ch])
 		}
 	}
 	// the other path follows the shown channel's detent and offset, and
 	// takes its own back when the mode ends
 	for ch := range was {
 		if was[ch] && !due[ch] && (!quad || ch == qch) {
-			f.vdivApplied(ch, idx[ch], reReq[ch])
+			f.vdivApplied(ch, idx[ch])
 		}
 	}
-	if quad && (quadDue || due[0] || due[1]) {
-		f.stageOther(qch, reReq)
+	if quad && quadDue {
+		f.stageOther(qch)
 	}
 	return true, nil
 }
@@ -717,20 +727,20 @@ func (f *FrontEnd) Revert() (changed bool) {
 		}
 	}
 	_ = f.applyLocked()
-	idx, reReq, quad, qch := f.idx, f.offReqV, f.quad, f.quadCh
+	idx, quad, qch := f.idx, f.quad, f.quadCh
 	f.mu.Unlock()
 	for ch := range due {
 		if due[ch] && (!quad || ch == qch) { // an offset set since was worked out on the detent given up
-			f.vdivApplied(ch, idx[ch], reReq[ch])
+			f.vdivApplied(ch, idx[ch])
 		}
 	}
 	return changed
 }
 
 // vdivApplied tells the engine of channel ch's applied detent idx and
-// re-stages its offset of reReq volts on it.
+// re-stages its offset, as asked for now, on it.
 // TRLC-LINKS: REQ-BRD-001, REQ-BRD-007
-func (f *FrontEnd) vdivApplied(ch, idx int, reReq float64) {
+func (f *FrontEnd) vdivApplied(ch, idx int) {
 	if f.onVdiv != nil {
 		z, c := f.TrigCalActive(ch)
 		f.onVdiv(ch, Vdiv(idx), z, c) // codes are on the analog range: keep the engine's trigger map current
@@ -739,11 +749,7 @@ func (f *FrontEnd) vdivApplied(ch, idx int, reReq float64) {
 	// zero, and the sensitive tier's slope is 48× the attenuated one, so the
 	// previous detent's code leaves the trace off centre.
 	if f.stage != nil {
-		code := f.OffsetCode(ch, reReq) // OffsetCode uses the new detent zero
-		f.stage(ch, code)
-		if f.onOffV != nil {
-			f.onOffV(ch, f.OffsetVolts(ch, code)) // detent change moves the offset code → refresh
-		}
+		f.stageOffset(ch)
 	}
 	f.mu.Lock()
 	f.offDue[ch] = f.vdivDue[ch] // another detent was asked for meanwhile
