@@ -51,10 +51,11 @@ var Steps = []float64{.002, .005, .01, .02, .05, .1, .2, .5, 1, 2, 5, 10}
 // relays and the offset DAC settle, the frames of the step before drain.
 var Settle = 1500 * time.Millisecond
 
-// The rows a procedure changes, restored after it.
+// The rows a procedure changes, restored after it in this order: a probe
+// factor scales the V/div and the offset, and a V/div bounds the offset.
 var touched = []string{
-	"ch1.on", "ch2.on", "ch1.vdiv", "ch2.vdiv", "ch1.offset", "ch2.offset",
-	"ch1.coupling", "ch2.coupling", "ch1.probe", "ch2.probe", "trig.mode", "acq.mode",
+	"ch1.on", "ch2.on", "ch1.probe", "ch2.probe", "ch1.vdiv", "ch2.vdiv",
+	"ch1.offset", "ch2.offset", "ch1.coupling", "ch2.coupling", "trig.mode", "acq.mode",
 }
 
 // recordMean is each channel's mean volts in one record, and its codes'

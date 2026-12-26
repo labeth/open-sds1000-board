@@ -466,3 +466,39 @@ func TestJobsAnswerAGet(t *testing.T) {
 		}
 	}
 }
+
+// probeScope is a scope whose V/div and offset rows are at the probe's tip: another probe
+// factor scales them.
+type probeScope struct{ *fakeScope }
+
+func (s probeScope) SetRow(ctx context.Context, id, t string) error {
+	if ch, ok := strings.CutSuffix(id, ".probe"); ok {
+		var was, now float64
+		if _, err := fmt.Sscanf(s.rows[id]+" "+t, "%gx %gx", &was, &now); err != nil {
+			return err
+		}
+		for _, row := range []string{ch + ".vdiv", ch + ".offset"} {
+			v, err := parseVolts(s.rows[row])
+			if err != nil {
+				return err
+			}
+			s.rows[row] = fmt.Sprintf("%gV", v*now/was)
+		}
+	}
+	return s.fakeScope.SetRow(ctx, id, t)
+}
+
+// After a calibration with a 10x probe the V/div and the offset are those before it.
+// TRLC-LINKS: REQ-BRD-015
+func TestAProbeIsRestoredBeforeWhatItScales(t *testing.T) {
+	Settle, DitherSettle = 0, 0
+	s := newFake()
+	s.rows["ch1.probe"], s.rows["ch1.vdiv"], s.rows["ch1.offset"] = "10x", "10V", "5V"
+	s.rows["ch2.offset"] = "0V"
+	if _, _, err := MeasureZero(t.Context(), probeScope{s}, s.fe, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.rows["ch1.probe"] != "10x" || s.rows["ch1.vdiv"] != "10V" || s.rows["ch1.offset"] != "5V" {
+		t.Errorf("C1 is at %s, %s/div, %s", s.rows["ch1.probe"], s.rows["ch1.vdiv"], s.rows["ch1.offset"])
+	}
+}
