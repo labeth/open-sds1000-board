@@ -526,7 +526,7 @@ func TestAChangeDuringARunIsRefused(t *testing.T) {
 		done := make(chan int, 1)
 		go func() {
 			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, httptest.NewRequest(method, "/api/usercal", strings.NewReader("{}")))
+			mux.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, "/api/usercal", strings.NewReader("{}")))
 			done <- w.Code
 		}()
 		select {
