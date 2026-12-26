@@ -126,6 +126,7 @@ type FrontEnd struct {
 	onCpl       func(ch, mode int)                     // coupling change hook (engine: software AC trigger level)
 	offReqV     [2]float64                             // requested input-referred offset volts
 	offSet      [2]bool                                // whether the user has set an offset
+	offStaged   [2]bool                                // whether a code was staged: no longer the boot's
 	probe       [2]float64                             // per-channel probe attenuation (display multiplier)
 	cpl         [2]int                                 // per-channel coupling (CplDC/CplAC/CplGND)
 	trigCal     [2][numDetents]TrigCal                 // per-channel, per-detent trigger DAC cal
@@ -307,6 +308,7 @@ func (f *FrontEnd) stageOffset(ch int) uint16 {
 	defer f.stageMu.Unlock()
 	f.mu.Lock()
 	volts, quad, qch := f.offReqV[ch], f.quad, f.quadCh
+	f.offStaged[ch] = f.offStaged[ch] || (f.stage != nil && (!quad || ch == qch))
 	f.mu.Unlock()
 	code := f.OffsetCode(ch, volts)
 	if quad && ch != qch {
