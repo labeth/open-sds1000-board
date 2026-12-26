@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 
+	"github.com/labeth/open-dso-core/fsguard"
 	"github.com/labeth/open-dso-core/settings"
 )
 
@@ -140,6 +142,9 @@ func (u *UserCal) check() error {
 	return nil
 }
 
+// syncDir puts a directory's entries on the medium.
+var syncDir = fsguard.SyncDir
+
 // LoadUserCal reads the user calibration at path: nil without one.
 // TRLC-LINKS: REQ-BRD-015
 func LoadUserCal(path string) (*UserCal, error) {
@@ -158,10 +163,12 @@ func LoadUserCal(path string) (*UserCal, error) {
 // TRLC-LINKS: REQ-BRD-015
 func SaveUserCal(path string, u *UserCal) error {
 	if u == nil {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(path); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
 			return err
 		}
-		return nil
+		return syncDir(filepath.Dir(path)) // or a power cut brings it back
 	}
 	raw, err := json.MarshalIndent(u, "", " ")
 	if err != nil {
