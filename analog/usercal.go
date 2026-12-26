@@ -9,6 +9,8 @@ import (
 	"math"
 	"os"
 	"sort"
+
+	"github.com/labeth/open-dso-core/settings"
 )
 
 // UserCalFile is a scope's user calibration file name, beside the
@@ -152,7 +154,7 @@ func LoadUserCal(path string) (*UserCal, error) {
 }
 
 // SaveUserCal writes u as the user calibration at path (temporary file, fsync,
-// rename, as the settings are written); nil u removes it.
+// settings.Replace, as the settings are written); nil u removes it.
 // TRLC-LINKS: REQ-BRD-015
 func SaveUserCal(path string, u *UserCal) error {
 	if u == nil {
@@ -180,7 +182,7 @@ func SaveUserCal(path string, u *UserCal) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	return settings.Replace(tmp, path)
 }
 
 // WithZeros is u (nil: empty) with both channels' zeros at vdiv
