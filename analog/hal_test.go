@@ -58,9 +58,16 @@ func TestFrontEndAsHAL(t *testing.T) {
 // TRLC-LINKS: REQ-BRD-001
 func TestFrontEndCalibrationAsHAL(t *testing.T) {
 	f := New(&fakeTr{}, func(time.Duration) {}, nil)
-	c := f.Calibration()
-	if c.Valid != (c.Author == "vendor") {
-		t.Errorf("calibration %+v: a valid table is the vendor's, the defaults have no author", c)
+	for source, want := range map[string]hal.CalSource{
+		"defaults": {Source: "defaults"},
+		"file":     {Source: "file", Author: "vendor", Valid: true},
+		"backup":   {Source: "backup", Author: "vendor", Valid: true},
+	} {
+		tab := *f.tab
+		tab.Source = source
+		if c := New(&fakeTr{}, func(time.Duration) {}, &tab).Calibration(); c != want {
+			t.Errorf("calibration %+v, want %+v", c, want)
+		}
 	}
 	if _, err := f.SelfCal(context.Background(), nil); err == nil {
 		t.Error("self-calibration accepted")
