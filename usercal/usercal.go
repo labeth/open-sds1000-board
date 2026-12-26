@@ -188,7 +188,7 @@ var (
 // dither points' spread, and the largest codes' spread of a record.
 // TRLC-LINKS: REQ-BRD-015
 func ditherReading(ctx context.Context, sc Scope, vdiv, base float64, points int, point func(k int)) (mean, se, spread [2]float64, err error) {
-	code := vdiv / 25
+	code := analog.RangeVdiv(vdiv) / 25
 	var pts [2][]float64
 	for k := range points {
 		point(k)
@@ -310,7 +310,7 @@ func MeasureZero(ctx context.Context, sc Scope, fe Front, u *analog.UserCal, rep
 		r := ZeroResult{VdivV: v, Read: mean, Error: se}
 		var scale [2]float64
 		for ch := range 2 {
-			code := v / 25
+			code := analog.RangeVdiv(v) / 25
 			diff := at[1][ch] - at[0][ch] // the error over 2·OffsetDiv divisions
 			diffSE := math.Hypot(atSE[1][ch], atSE[0][ch])
 			r.OffsetError[ch], r.OffsetLeft[ch] = diff/2/code, diffSE/2/code
@@ -364,7 +364,7 @@ func ZeroSummary(steps []ZeroResult) string {
 	b.WriteString("Zero calibration done, inputs shorted: errors in ADC codes, factory > new\n")
 	fmt.Fprintf(&b, "            zero C1      zero C2      offset %g div C1  offset %g div C2\n", OffsetDiv, OffsetDiv)
 	zero := func(r ZeroResult, ch int) string {
-		code := r.VdivV / 25
+		code := analog.RangeVdiv(r.VdivV) / 25
 		t := fmt.Sprintf("%4.2f > %4.2f", math.Abs(r.Read[ch])/code, r.After[ch]/code)
 		if r.Kept[ch] {
 			return t + "k"

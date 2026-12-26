@@ -30,6 +30,7 @@ type fakeScope struct {
 	slope   [2]float64                         // the true offset slope over the built-in (0: 1)
 	zeroAt  func(ch int, vdiv float64) float64 // nil: zero
 	sets    int
+	dac     bool // the offset DAC's steps
 }
 
 func zero(ch int, vdiv float64) float64 { return float64(ch+1) * .1 * vdiv * (1 - 2*float64(ch)) }
@@ -57,8 +58,15 @@ func (s *fakeScope) SetValue(_ context.Context, id string, v float64) error {
 func (s *fakeScope) Record(context.Context) (codes [2][]uint8, vpc, off [2]float64, err error) {
 	for ch := range 2 {
 		vdiv, _ := parseVolts(s.rows[fmt.Sprintf("ch%d.vdiv", ch+1)])
-		vpc[ch] = vdiv / 25
+		vpc[ch] = analog.RangeVdiv(vdiv) / 25
 		off[ch], _ = parseVolts(s.rows[fmt.Sprintf("ch%d.offset", ch+1)])
+		if s.dac { // the offset is a whole number of the DAC's steps
+			step := 1 / 100.
+			if vdiv <= .2 {
+				step = 1 / 4800.
+			}
+			off[ch] = math.Round(off[ch]/step) * step
+		}
 		// the DAC moves by the slope in force; the input sees it through the
 		// true slope
 		through := s.fe.offsetScaleAt(ch, vdiv)
@@ -174,13 +182,13 @@ func TestMeasureZeroBelowACode(t *testing.T) {
 	s := newFake()
 	s.quiet = true
 	s.fe.base = nil
-	s.zeroAt = func(ch int, vdiv float64) float64 { return vdiv / 25 * [2]float64{.37, .02}[ch] }
+	s.zeroAt = func(ch int, vdiv float64) float64 { return analog.RangeVdiv(vdiv) / 25 * [2]float64{.37, .02}[ch] }
 	u, steps, err := MeasureZero(t.Context(), s, s.fe, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, r := range steps {
-		code := r.VdivV / 25
+		code := analog.RangeVdiv(r.VdivV) / 25
 		if got, want := u.Zero.C1V[i], .37*code; math.Abs(got-want) > code/12 || r.Kept[0] {
 			t.Errorf("C1 at %g V/div: zero %.3f codes (kept %v), want .37", r.VdivV, got/code, r.Kept[0])
 		}
@@ -528,6 +536,27 @@ func TestAChangeDuringARunIsRefused(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s waits for the run", method)
+		}
+	}
+}
+
+// At 2 and 5 mV/div, which are the 10 mV/div range drawn larger, the dither spans that
+// range's codes and steps of the DAC: a quiet input's zero is found far below a code (0.4 mV).
+// TRLC-LINKS: REQ-BRD-015
+func TestTheZeroOfTheZoomedSteps(t *testing.T) {
+	Settle, DitherSettle = 0, 0
+	for _, z := range []float64{.00005, .00013, .00021, .00034} {
+		s := newFake()
+		s.quiet, s.dac, s.fe.base = true, true, nil
+		s.zeroAt = func(int, float64) float64 { return z }
+		u, steps, err := MeasureZero(t.Context(), s, s.fe, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range steps[:2] {
+			if got := r.Read[0]; math.Abs(got-z) > .00006 { // an eighth of a code, the DAC's grid
+				t.Errorf("%g V/div: a zero of %.3f mV reads %.3f mV (kept %v, zero %v)", r.VdivV, z*1e3, got*1e3, r.Kept[0], u.Zero.C1V[i])
+			}
 		}
 	}
 }
