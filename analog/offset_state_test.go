@@ -142,3 +142,39 @@ func TestOffsetsOfferedAreTheRanges(t *testing.T) {
 		}
 	}
 }
+
+// From a V/div change to its Flush the offset read of the staged code is that
+// of the new V/div already, zero trims and all. (The old code was read on the
+// new detent's zero: for one picture the trace stood up to 2 divisions off.)
+// TRLC-LINKS: REQ-BRD-007
+func TestTheStagedOffsetIsOfTheVdivSet(t *testing.T) {
+	f := New(&fakeTr{}, func(time.Duration) {}, nil)
+	for d := range Detents { // each detent's zero of its own, as calibrated
+		f.tab.Rec[0][d].Zero += int16(60 * (d % 3))
+	}
+	var dac uint16
+	f.OnOffset(func(ch int, code uint16) {
+		if ch == 0 {
+			dac = code
+		}
+	})
+	f.SetOffset(0, .1)
+	misread := 0.0
+	for _, vdiv := range []float64{5, .5, .02, 1, .1, 5} {
+		if err := f.SetVdivV(0, vdiv); err != nil {
+			t.Fatal(err)
+		}
+		before := f.StagedOffsetV(0, dac)
+		misread = max(misread, math.Abs(f.OffsetVolts(0, dac)-.1))
+		if _, err := f.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		after := f.StagedOffsetV(0, dac)
+		if before != after || math.Abs(after-.1) > 1/f.OffsetK(0) {
+			t.Errorf("%g V/div: %g V before the flush, %g V after, want 0.1 V", vdiv, before, after)
+		}
+	}
+	if misread < .1 {
+		t.Errorf("the detents' zeros differ by %g V: no test", misread)
+	}
+}

@@ -109,6 +109,7 @@ type FrontEnd struct {
 	emitted bool    // seed-don't-emit: leave the inherited analog range alone
 	dirty   bool    // a relay or gain write waits for Flush
 	vdivDue [2]bool // a channel's detent changed since the last Flush
+	offDue  [2]bool // its offset code is still the one for the detent before (StagedOffsetV)
 	// quad is the one-channel mode on channel quadCh (SetQuad): both converter
 	// paths sample it (500 MS/s on the DL+, 1 GS/s on the CML+);
 	// quadDue: it changed since the last Flush.
@@ -627,7 +628,7 @@ func (f *FrontEnd) SetVdiv(ch, idx int) error {
 	f.mu.Lock()
 	f.idx[ch] = idx
 	f.offReqV[ch] = f.reachLocked(ch, idx, f.offReqV[ch])
-	f.dirty, f.vdivDue[ch], f.emitted = true, true, true
+	f.dirty, f.vdivDue[ch], f.offDue[ch], f.emitted = true, true, true, true
 	f.mu.Unlock()
 	return nil
 }
@@ -740,6 +741,24 @@ func (f *FrontEnd) vdivApplied(ch, idx int, reReq float64) {
 			f.onOffV(ch, f.OffsetVolts(ch, code)) // detent change moves the offset code → refresh
 		}
 	}
+	f.mu.Lock()
+	f.offDue[ch] = f.vdivDue[ch] // another detent was asked for meanwhile
+	f.mu.Unlock()
+}
+
+// StagedOffsetV is OffsetVolts of the code staged for channel ch. From a V/div
+// change to its Flush that is the detent before's, whose zero is another: the
+// offset is then what the code for the new detent will give, not the old code
+// read on it (0.26 V off from 5 V to 500 mV a division).
+// TRLC-LINKS: REQ-BRD-007
+func (f *FrontEnd) StagedOffsetV(ch int, code uint16) float64 {
+	f.mu.Lock()
+	due, req := f.offDue[ch&1], f.offReqV[ch&1]
+	f.mu.Unlock()
+	if due {
+		code = f.OffsetCode(ch, req)
+	}
+	return f.OffsetVolts(ch, code)
 }
 
 // Snapshot returns the detent indices and whether the shadows were ever
