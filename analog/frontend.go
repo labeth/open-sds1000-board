@@ -476,7 +476,7 @@ func (f *FrontEnd) DCVolts(ch int, meanCode float64) float64 {
 	f.mu.Lock()
 	vd := f.idx[ch&1]
 	f.mu.Unlock()
-	return f.tab.DCVolts(ch&1, vd, meanCode)
+	return f.tab.DCVolts(ch&1, analogDetent(vd), meanCode)
 }
 
 // TRLC-LINKS: REQ-BRD-001, REQ-BRD-014

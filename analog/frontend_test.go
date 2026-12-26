@@ -398,3 +398,21 @@ func TestWritesWaitForFlush(t *testing.T) {
 		t.Fatalf("a second Flush wrote: %v", tr.ops)
 	}
 }
+
+// 2 and 5 mV/div run the 10 mV/div range: the DC reading takes that range's gain.
+// TRLC-LINKS: REQ-BRD-006
+func TestDCVoltsOfTheZoomedSteps(t *testing.T) {
+	f := New(&fakeTr{}, func(time.Duration) {}, nil)
+	at := func(v float64) float64 {
+		if err := f.SetVdivV(0, v); err != nil {
+			t.Fatal(err)
+		}
+		return f.DCVolts(0, 178)
+	}
+	want := at(.01)
+	for _, v := range []float64{.002, .005} {
+		if got := at(v); got != want || got == 0 {
+			t.Errorf("%g V/div: %g V, want the 10 mV range's %g", v, got, want)
+		}
+	}
+}
