@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/labeth/open-sds1000-board/analog"
 )
@@ -500,5 +501,33 @@ func TestAProbeIsRestoredBeforeWhatItScales(t *testing.T) {
 	}
 	if s.rows["ch1.probe"] != "10x" || s.rows["ch1.vdiv"] != "10V" || s.rows["ch1.offset"] != "5V" {
 		t.Errorf("C1 is at %s, %s/div, %s", s.rows["ch1.probe"], s.rows["ch1.vdiv"], s.rows["ch1.offset"])
+	}
+}
+
+// A calibration sent or deleted while one is measured is refused at once: it waited for the
+// run's end and then replaced its result.
+// TRLC-LINKS: REQ-BRD-015
+func TestAChangeDuringARunIsRefused(t *testing.T) {
+	s := &Service{Path: filepath.Join(t.TempDir(), "u.json"), Front: &fakeFront{}, Apply: func(*analog.UserCal) { t.Error("applied") }}
+	mux := http.NewServeMux()
+	for _, r := range s.Routes() {
+		mux.HandleFunc(r.Pattern, r.Handler)
+	}
+	s.mu.Lock() // a run
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		done := make(chan int, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest(method, "/api/usercal", strings.NewReader("{}")))
+			done <- w.Code
+		}()
+		select {
+		case code := <-done:
+			if code != http.StatusConflict {
+				t.Errorf("%s: status %d", method, code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s waits for the run", method)
+		}
 	}
 }

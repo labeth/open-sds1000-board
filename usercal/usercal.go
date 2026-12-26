@@ -626,6 +626,9 @@ func (s *Service) getProgress(w http.ResponseWriter, _ *http.Request) {
 	reply(w, http.StatusOK, p)
 }
 
+// errRunning refuses a change while a procedure measures.
+var errRunning = errors.New("a calibration is already running")
+
 // userCalKey is the replies' calibration field.
 const userCalKey = "user_cal"
 
@@ -706,7 +709,10 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		fail(w, http.StatusConflict, errRunning)
+		return
+	}
 	defer s.mu.Unlock()
 	if err := s.commit(u); err != nil {
 		fail(w, http.StatusInternalServerError, err)
@@ -717,7 +723,10 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request) {
 
 // TRLC-LINKS: REQ-BRD-015
 func (s *Service) del(w http.ResponseWriter, _ *http.Request) {
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		fail(w, http.StatusConflict, errRunning)
+		return
+	}
 	defer s.mu.Unlock()
 	if err := s.commit(nil); err != nil {
 		fail(w, http.StatusInternalServerError, err)
@@ -729,7 +738,7 @@ func (s *Service) del(w http.ResponseWriter, _ *http.Request) {
 // TRLC-LINKS: REQ-BRD-015
 func (s *Service) zero(w http.ResponseWriter, r *http.Request) {
 	if !s.mu.TryLock() {
-		fail(w, http.StatusConflict, errors.New("a calibration is already running"))
+		fail(w, http.StatusConflict, errRunning)
 		return
 	}
 	defer s.mu.Unlock()
@@ -777,7 +786,7 @@ func (s *Service) point(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.mu.TryLock() {
-		fail(w, http.StatusConflict, errors.New("a calibration is already running"))
+		fail(w, http.StatusConflict, errRunning)
 		return
 	}
 	defer s.mu.Unlock()
