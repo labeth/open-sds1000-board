@@ -168,7 +168,20 @@ func New(tr Transport, sleep func(time.Duration), tab *cal.Table) *FrontEnd {
 	return f
 }
 
-// SetProbe sets a channel's probe attenuation factor (1, 10 or 100). It is a
+// MaxProbe is the highest probe attenuation factor taken.
+const MaxProbe = 10000
+
+// ProbeOK reports a probe attenuation factor every way to set one takes: the
+// panel, the page, SCPI and a setup. The analog range is the BNC's, so a factor
+// below 1 has no scale.
+// TRLC-LINKS: REQ-BRD-009
+func ProbeOK(x float64) bool { return x >= 1 && x <= MaxProbe }
+
+// ProbeOK is the package's, for a setup's restore (settings.Analog).
+// TRLC-LINKS: REQ-BRD-009
+func (f *FrontEnd) ProbeOK(x float64) bool { return ProbeOK(x) }
+
+// SetProbe sets a channel's probe attenuation factor (ProbeOK). It is a
 // pure display/readout multiplier — the analog gain is untouched; every volts
 // readout (measurements, cursors, CSV, trigger level, offset) scales by it so
 // the numbers reflect the signal at the probe tip.
