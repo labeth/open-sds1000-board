@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/labeth/open-dso-core/faults"
 	"github.com/labeth/open-sds1000-board/analog"
 )
 
@@ -606,7 +607,7 @@ func (s *Service) finish(result string) {
 		return
 	}
 	s.Busy(result, -1)
-	time.AfterFunc(ResultHold, func() {
+	faults.Keeper{}.After(ResultHold, "the calibration's result", func() {
 		s.pmu.Lock()
 		still := s.shown == gen
 		s.pmu.Unlock()
