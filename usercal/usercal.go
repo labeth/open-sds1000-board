@@ -736,6 +736,17 @@ func (s *Service) del(w http.ResponseWriter, _ *http.Request) {
 	reply(w, http.StatusOK, map[string]any{userCalKey: nil})
 }
 
+// failed, deferred, ends a procedure that a fault in the program ended: it is said
+// after head, back puts back what the procedure changed, and the next one can run.
+// TRLC-LINKS: REQ-BRD-015
+func (s *Service) failed(head string, back func()) {
+	if r := recover(); r != nil {
+		defer panic(r)
+		defer s.finish(head + "a fault in the scope's program")
+		back()
+	}
+}
+
 // TRLC-LINKS: REQ-BRD-015
 func (s *Service) zero(w http.ResponseWriter, r *http.Request) {
 	if !s.mu.TryLock() {
@@ -748,6 +759,7 @@ func (s *Service) zero(w http.ResponseWriter, r *http.Request) {
 	prev := s.Front.UserCal()
 	base := prev.WithoutZeros()
 	s.Apply(base)
+	defer s.failed("Zero calibration stopped\n", func() { s.Apply(prev) })
 	u, steps, err := MeasureZero(r.Context(), s.Scope, s.Front, base, s.report)
 	if err != nil {
 		s.Apply(prev)
@@ -791,6 +803,7 @@ func (s *Service) point(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.mu.Unlock()
+	defer s.failed("Gain calibration stopped\n", func() {})
 	u, res, err := MeasurePoint(r.Context(), s.Scope, s.Front, s.Front.UserCal(), chans, volts, q.Get("comment"), s.report)
 	if err != nil {
 		s.finish("Gain calibration stopped\n" + stopped(err))
