@@ -52,10 +52,11 @@ var Steps = []float64{.002, .005, .01, .02, .05, .1, .2, .5, 1, 2, 5, 10}
 // relays and the offset DAC settle, the frames of the step before drain.
 var Settle = 1500 * time.Millisecond
 
-// The rows a procedure changes, restored after it.
+// The rows a procedure changes, restored after it in this order: a probe
+// factor scales the V/div and the offset, and a V/div bounds the offset.
 var touched = []string{
-	"ch1.on", "ch2.on", "ch1.vdiv", "ch2.vdiv", "ch1.offset", "ch2.offset",
-	"ch1.coupling", "ch2.coupling", "ch1.probe", "ch2.probe", "trig.mode", "acq.mode",
+	"ch1.on", "ch2.on", "ch1.probe", "ch2.probe", "ch1.vdiv", "ch2.vdiv",
+	"ch1.offset", "ch2.offset", "ch1.coupling", "ch2.coupling", "trig.mode", "acq.mode",
 }
 
 // recordMean is each channel's mean volts in one record, and its codes'
@@ -188,7 +189,7 @@ var (
 // dither points' spread, and the largest codes' spread of a record.
 // TRLC-LINKS: REQ-BRD-015
 func ditherReading(ctx context.Context, sc Scope, vdiv, base float64, points int, point func(k int)) (mean, se, spread [2]float64, err error) {
-	code := vdiv / 25
+	code := analog.RangeVdiv(vdiv) / 25
 	var pts [2][]float64
 	for k := range points {
 		point(k)
@@ -310,7 +311,7 @@ func MeasureZero(ctx context.Context, sc Scope, fe Front, u *analog.UserCal, rep
 		r := ZeroResult{VdivV: v, Read: mean, Error: se}
 		var scale [2]float64
 		for ch := range 2 {
-			code := v / 25
+			code := analog.RangeVdiv(v) / 25
 			diff := at[1][ch] - at[0][ch] // the error over 2·OffsetDiv divisions
 			diffSE := math.Hypot(atSE[1][ch], atSE[0][ch])
 			r.OffsetError[ch], r.OffsetLeft[ch] = diff/2/code, diffSE/2/code
@@ -364,7 +365,7 @@ func ZeroSummary(steps []ZeroResult) string {
 	b.WriteString("Zero calibration done, inputs shorted: errors in ADC codes, factory > new\n")
 	fmt.Fprintf(&b, "            zero C1      zero C2      offset %g div C1  offset %g div C2\n", OffsetDiv, OffsetDiv)
 	zero := func(r ZeroResult, ch int) string {
-		code := r.VdivV / 25
+		code := analog.RangeVdiv(r.VdivV) / 25
 		t := fmt.Sprintf("%4.2f > %4.2f", math.Abs(r.Read[ch])/code, r.After[ch]/code)
 		if r.Kept[ch] {
 			return t + "k"
@@ -626,6 +627,9 @@ func (s *Service) getProgress(w http.ResponseWriter, _ *http.Request) {
 	reply(w, http.StatusOK, p)
 }
 
+// errRunning refuses a change while a procedure measures.
+var errRunning = errors.New("a calibration is already running")
+
 // userCalKey is the replies' calibration field.
 const userCalKey = "user_cal"
 
@@ -706,7 +710,10 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		fail(w, http.StatusConflict, errRunning)
+		return
+	}
 	defer s.mu.Unlock()
 	if err := s.commit(u); err != nil {
 		fail(w, http.StatusInternalServerError, err)
@@ -717,7 +724,10 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request) {
 
 // TRLC-LINKS: REQ-BRD-015
 func (s *Service) del(w http.ResponseWriter, _ *http.Request) {
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		fail(w, http.StatusConflict, errRunning)
+		return
+	}
 	defer s.mu.Unlock()
 	if err := s.commit(nil); err != nil {
 		fail(w, http.StatusInternalServerError, err)
@@ -729,7 +739,7 @@ func (s *Service) del(w http.ResponseWriter, _ *http.Request) {
 // TRLC-LINKS: REQ-BRD-015
 func (s *Service) zero(w http.ResponseWriter, r *http.Request) {
 	if !s.mu.TryLock() {
-		fail(w, http.StatusConflict, errors.New("a calibration is already running"))
+		fail(w, http.StatusConflict, errRunning)
 		return
 	}
 	defer s.mu.Unlock()
@@ -777,7 +787,7 @@ func (s *Service) point(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.mu.TryLock() {
-		fail(w, http.StatusConflict, errors.New("a calibration is already running"))
+		fail(w, http.StatusConflict, errRunning)
 		return
 	}
 	defer s.mu.Unlock()

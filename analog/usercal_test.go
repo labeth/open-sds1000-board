@@ -234,3 +234,25 @@ func TestOneGainFactorARange(t *testing.T) {
 		t.Errorf("20 mV/div, a range of its own: %g", got)
 	}
 }
+
+// A calibration removed is off the stick when the call returns.
+// TRLC-LINKS: REQ-BRD-015
+func TestARemovedCalibrationIsSynced(t *testing.T) {
+	dir := t.TempDir()
+	path, synced := filepath.Join(dir, "user-cal.json"), ""
+	was := syncDir
+	defer func() { syncDir = was }()
+	syncDir = func(d string) error {
+		if _, err := os.Stat(path); err == nil {
+			t.Error("synced before the file was removed")
+		}
+		synced = d
+		return nil
+	}
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveUserCal(path, nil); err != nil || synced != dir {
+		t.Errorf("removed: %v, synced %q", err, synced)
+	}
+}

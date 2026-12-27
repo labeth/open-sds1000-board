@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/labeth/open-sds1000-board/analog"
 )
@@ -29,6 +30,7 @@ type fakeScope struct {
 	slope   [2]float64                         // the true offset slope over the built-in (0: 1)
 	zeroAt  func(ch int, vdiv float64) float64 // nil: zero
 	sets    int
+	dac     bool // the offset DAC's steps
 }
 
 func zero(ch int, vdiv float64) float64 { return float64(ch+1) * .1 * vdiv * (1 - 2*float64(ch)) }
@@ -56,8 +58,15 @@ func (s *fakeScope) SetValue(_ context.Context, id string, v float64) error {
 func (s *fakeScope) Record(context.Context) (codes [2][]uint8, vpc, off [2]float64, err error) {
 	for ch := range 2 {
 		vdiv, _ := parseVolts(s.rows[fmt.Sprintf("ch%d.vdiv", ch+1)])
-		vpc[ch] = vdiv / 25
+		vpc[ch] = analog.RangeVdiv(vdiv) / 25
 		off[ch], _ = parseVolts(s.rows[fmt.Sprintf("ch%d.offset", ch+1)])
+		if s.dac { // the offset is a whole number of the DAC's steps
+			step := 1 / 100.
+			if vdiv <= .2 {
+				step = 1 / 4800.
+			}
+			off[ch] = math.Round(off[ch]/step) * step
+		}
 		// the DAC moves by the slope in force; the input sees it through the
 		// true slope
 		through := s.fe.offsetScaleAt(ch, vdiv)
@@ -173,13 +182,13 @@ func TestMeasureZeroBelowACode(t *testing.T) {
 	s := newFake()
 	s.quiet = true
 	s.fe.base = nil
-	s.zeroAt = func(ch int, vdiv float64) float64 { return vdiv / 25 * [2]float64{.37, .02}[ch] }
+	s.zeroAt = func(ch int, vdiv float64) float64 { return analog.RangeVdiv(vdiv) / 25 * [2]float64{.37, .02}[ch] }
 	u, steps, err := MeasureZero(t.Context(), s, s.fe, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, r := range steps {
-		code := r.VdivV / 25
+		code := analog.RangeVdiv(r.VdivV) / 25
 		if got, want := u.Zero.C1V[i], .37*code; math.Abs(got-want) > code/12 || r.Kept[0] {
 			t.Errorf("C1 at %g V/div: zero %.3f codes (kept %v), want .37", r.VdivV, got/code, r.Kept[0])
 		}
@@ -463,6 +472,91 @@ func TestJobsAnswerAGet(t *testing.T) {
 		mux.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodPost || !strings.Contains(rec.Body.String(), "POST") {
 			t.Errorf("GET %s: %d %q", path, rec.Code, rec.Body)
+		}
+	}
+}
+
+// probeScope is a scope whose V/div and offset rows are at the probe's tip: another probe
+// factor scales them.
+type probeScope struct{ *fakeScope }
+
+func (s probeScope) SetRow(ctx context.Context, id, t string) error {
+	if ch, ok := strings.CutSuffix(id, ".probe"); ok {
+		var was, now float64
+		if _, err := fmt.Sscanf(s.rows[id]+" "+t, "%gx %gx", &was, &now); err != nil {
+			return err
+		}
+		for _, row := range []string{ch + ".vdiv", ch + ".offset"} {
+			v, err := parseVolts(s.rows[row])
+			if err != nil {
+				return err
+			}
+			s.rows[row] = fmt.Sprintf("%gV", v*now/was)
+		}
+	}
+	return s.fakeScope.SetRow(ctx, id, t)
+}
+
+// After a calibration with a 10x probe the V/div and the offset are those before it.
+// TRLC-LINKS: REQ-BRD-015
+func TestAProbeIsRestoredBeforeWhatItScales(t *testing.T) {
+	Settle, DitherSettle = 0, 0
+	s := newFake()
+	s.rows["ch1.probe"], s.rows["ch1.vdiv"], s.rows["ch1.offset"] = "10x", "10V", "5V"
+	s.rows["ch2.offset"] = "0V"
+	if _, _, err := MeasureZero(t.Context(), probeScope{s}, s.fe, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.rows["ch1.probe"] != "10x" || s.rows["ch1.vdiv"] != "10V" || s.rows["ch1.offset"] != "5V" {
+		t.Errorf("C1 is at %s, %s/div, %s", s.rows["ch1.probe"], s.rows["ch1.vdiv"], s.rows["ch1.offset"])
+	}
+}
+
+// A calibration sent or deleted while one is measured is refused at once: it waited for the
+// run's end and then replaced its result.
+// TRLC-LINKS: REQ-BRD-015
+func TestAChangeDuringARunIsRefused(t *testing.T) {
+	s := &Service{Path: filepath.Join(t.TempDir(), "u.json"), Front: &fakeFront{}, Apply: func(*analog.UserCal) { t.Error("applied") }}
+	mux := http.NewServeMux()
+	for _, r := range s.Routes() {
+		mux.HandleFunc(r.Pattern, r.Handler)
+	}
+	s.mu.Lock() // a run
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		done := make(chan int, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, "/api/usercal", strings.NewReader("{}")))
+			done <- w.Code
+		}()
+		select {
+		case code := <-done:
+			if code != http.StatusConflict {
+				t.Errorf("%s: status %d", method, code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s waits for the run", method)
+		}
+	}
+}
+
+// At 2 and 5 mV/div, which are the 10 mV/div range drawn larger, the dither spans that
+// range's codes and steps of the DAC: a quiet input's zero is found far below a code (0.4 mV).
+// TRLC-LINKS: REQ-BRD-015
+func TestTheZeroOfTheZoomedSteps(t *testing.T) {
+	Settle, DitherSettle = 0, 0
+	for _, z := range []float64{.00005, .00013, .00021, .00034} {
+		s := newFake()
+		s.quiet, s.dac, s.fe.base = true, true, nil
+		s.zeroAt = func(int, float64) float64 { return z }
+		u, steps, err := MeasureZero(t.Context(), s, s.fe, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range steps[:2] {
+			if got := r.Read[0]; math.Abs(got-z) > .00006 { // an eighth of a code, the DAC's grid
+				t.Errorf("%g V/div: a zero of %.3f mV reads %.3f mV (kept %v, zero %v)", r.VdivV, z*1e3, got*1e3, r.Kept[0], u.Zero.C1V[i])
+			}
 		}
 	}
 }

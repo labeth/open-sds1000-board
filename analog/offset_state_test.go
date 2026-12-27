@@ -178,3 +178,56 @@ func TestTheStagedOffsetIsOfTheVdivSet(t *testing.T) {
 		t.Errorf("the detents' zeros differ by %g V: no test", misread)
 	}
 }
+
+// An offset turned while a V/div goes to the hardware is the one staged last.
+// TRLC-LINKS: REQ-BRD-001, REQ-BRD-007
+func TestAnOffsetTurnedDuringAVdivStays(t *testing.T) {
+	f := New(&fakeTr{}, func(time.Duration) {}, nil)
+	var dac uint16
+	f.OnOffset(func(ch int, code uint16) {
+		if ch == 0 {
+			dac = code
+		}
+	})
+	f.SetOffset(0, .1)
+	turn := false
+	f.OnVdiv(func(int, float64, float64, float64) {
+		if turn {
+			f.SetOffset(0, .3)
+		}
+	})
+	if err := f.SetVdivV(0, .1); err != nil {
+		t.Fatal(err)
+	}
+	turn = true
+	if _, err := f.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.OffsetVolts(0, dac); math.Abs(got-.3) > .01 {
+		t.Errorf("the DAC gives %.3f V, asked for 0.3", got)
+	}
+}
+
+// A new zero reaches the DAC of a channel whose offset nobody set, once a V/div has staged
+// it: the trace stayed off by the old zero and the page read an offset.
+// TRLC-LINKS: REQ-BRD-007, REQ-BRD-015
+func TestANewZeroIsStagedWithoutAnOffset(t *testing.T) {
+	f := New(&fakeTr{}, func(time.Duration) {}, nil)
+	var dac [2]uint16
+	n := 0
+	f.OnOffset(func(ch int, code uint16) { dac[ch] = code; n++ })
+	f.SetZeroTrim(&ZeroTrim{VdivV: []float64{1}, C1V: []float64{.1}, C2V: []float64{0}})
+	if n != 0 {
+		t.Fatal("a zero staged a channel still at the offset of the boot")
+	}
+	if err := f.SetVdivV(0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	f.SetZeroTrim(&ZeroTrim{VdivV: []float64{1}, C1V: []float64{-.2}, C2V: []float64{0}})
+	if want := f.OffsetCode(0, 0); dac[0] != want || f.StagedOffsetV(0, dac[0]) > .01 {
+		t.Errorf("the DAC holds %d, the new zero is %d: offset %.2f V", dac[0], want, f.StagedOffsetV(0, dac[0]))
+	}
+}

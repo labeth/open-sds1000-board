@@ -61,7 +61,8 @@ func parseZeroTrim(raw []byte) (*ZeroTrim, error) {
 }
 
 // SetZeroTrim installs a zero trim; detents it does not name keep the
-// calibration file's zero. Offsets already set are re-staged.
+// calibration file's zero. Offsets already set, or staged at
+// a V/div change, are re-staged.
 // TRLC-LINKS: REQ-BRD-007
 func (f *FrontEnd) SetZeroTrim(t *ZeroTrim) {
 	f.mu.Lock()
@@ -77,12 +78,15 @@ func (f *FrontEnd) SetZeroTrim(t *ZeroTrim) {
 			f.zeroTrimV[0][vd], f.zeroTrimV[1][vd] = t.C1V[i], t.C2V[i]
 		}
 	}
-	set := f.offSet
-	req := f.offReqV
+	var due [2]bool
+	for ch := range due {
+		due[ch] = f.offSet[ch] || f.offStaged[ch]
+		f.offReqV[ch] = f.reachLocked(ch, f.idx[ch], f.offReqV[ch])
+	}
 	f.mu.Unlock()
-	for ch := range 2 {
-		if set[ch] {
-			f.SetOffset(ch, req[ch])
+	for ch := range due {
+		if due[ch] {
+			f.stageOffset(ch)
 		}
 	}
 }
