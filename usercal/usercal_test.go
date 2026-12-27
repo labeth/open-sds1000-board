@@ -560,3 +560,35 @@ func TestTheZeroOfTheZoomedSteps(t *testing.T) {
 		}
 	}
 }
+
+// faultyRecords fail in the program.
+type faultyRecords struct{ *fakeScope }
+
+func (faultyRecords) Record(context.Context) ([2][]uint8, [2]float64, [2]float64, error) {
+	panic("a fault in the record")
+}
+
+// A fault in a calibration ends it: the calibration in use is as before, and the
+// screen does not show it as running.
+// TRLC-LINKS: REQ-BRD-015
+func TestAFaultEndsTheCalibration(t *testing.T) {
+	Settle, DitherSettle = 0, 0
+	s := newFake()
+	s.fe.u, _ = (*analog.UserCal)(nil).WithZeros(1, .5, .5)
+	was := s.fe.u
+	svc := &Service{Front: s.fe, Scope: faultyRecords{s}, Apply: func(u *analog.UserCal) { s.fe.u = u }}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("no fault: it proves nothing")
+			}
+		}()
+		svc.zero(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/usercal/zero", nil))
+	}()
+	if s.fe.u != was {
+		t.Error("the calibration is not the one before")
+	}
+	if p := svc.progress; p.Running || !strings.Contains(p.Text, "a fault") {
+		t.Errorf("progress %+v", p)
+	}
+}
