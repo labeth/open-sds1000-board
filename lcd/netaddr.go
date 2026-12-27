@@ -10,7 +10,7 @@ import (
 
 // Device-URL discovery for the on-screen support line: after a takeover the
 // #1 question is "what address do I browse to?" — so the HUD shows
-// "http://<ip>:8080" (the app's fixed control-page port, cmd/app main.go).
+// "http://<ip>", with the port behind it when the page is not at port 80.
 // The IP is the first global-unicast IPv4 the kernel reports; loopback,
 // link-local (169.254/16 — a failed DHCP) and IPv6 never make a URL a LAN
 // browser can be told over the phone.
@@ -18,8 +18,8 @@ import (
 // interfaceAddrs is the enumeration seam — tests inject address lists.
 var interfaceAddrs = net.InterfaceAddrs
 
-// PickDeviceURL returns "http://<ip>:8080" for the first global-unicast IPv4
-// in addrs, or "" when the device has no reachable address (render nothing).
+// PickDeviceURL returns "http://<ip>" for the first global-unicast IPv4 in
+// addrs, or "" when the device has no reachable address (render nothing).
 // TRLC-LINKS: REQ-BRD-003
 func PickDeviceURL(addrs []net.Addr) string {
 	for _, a := range addrs {
@@ -36,7 +36,7 @@ func PickDeviceURL(addrs []net.Addr) string {
 		if ip4 == nil || !ip.IsGlobalUnicast() {
 			continue
 		}
-		return "http://" + ip4.String() + ":8080"
+		return "http://" + ip4.String()
 	}
 	return ""
 }
@@ -53,11 +53,22 @@ var (
 	urlAt  time.Time
 )
 
-// DeviceURL returns the current device URL ("" without usable network),
+// DeviceURL returns the current device URL for the page at port, which a
+// browser takes to be 80 where none is named ("" without usable network),
 // re-checking the interfaces at most every urlRefresh. Safe from the LCD,
 // HTTP-screenshot and SCDP goroutines.
 // TRLC-LINKS: REQ-BRD-003
-func DeviceURL() string {
+func DeviceURL(port string) string {
+	url := deviceURL()
+	if url == "" || port == "80" {
+		return url
+	}
+	return url + ":" + port
+}
+
+// deviceURL is DeviceURL without the port.
+// TRLC-LINKS: REQ-BRD-003
+func deviceURL() string {
 	urlMu.Lock()
 	if !urlAt.IsZero() && time.Since(urlAt) < urlRefresh {
 		v := urlVal
