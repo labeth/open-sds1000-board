@@ -114,7 +114,7 @@ func (u *UserCal) check() error {
 			return fmt.Errorf("user calibration: point: %g V/div is not a step", p.VdivV)
 		}
 		if k := p.TrueV / p.ReadV; p.ReadV == 0 || math.IsNaN(k) || k < userGainMin || k > userGainMax {
-			return fmt.Errorf("user calibration: point: C%d at %g V/div read %g V for %g V, outside %g to %g", p.Ch, p.VdivV, p.ReadV, p.TrueV, userGainMin, userGainMax)
+			return fmt.Errorf("user calibration: point: CH%d at %g V/div read %g V for %g V, outside %g to %g", p.Ch, p.VdivV, p.ReadV, p.TrueV, userGainMin, userGainMax)
 		}
 	}
 	for _, t := range []struct {
@@ -134,7 +134,7 @@ func (u *UserCal) check() error {
 			}
 			for ch, k := range [2]float64{g.C1[i], g.C2[i]} {
 				if !GainFactorOK(k) {
-					return fmt.Errorf("user calibration: %s: C%d at %g V/div is %g, outside %g to %g", t.name, ch+1, v, k, userGainMin, userGainMax)
+					return fmt.Errorf("user calibration: %s: CH%d at %g V/div is %g, outside %g to %g", t.name, ch+1, v, k, userGainMin, userGainMax)
 				}
 			}
 		}
@@ -310,7 +310,7 @@ func (u *UserCal) WithPoint(p GainPoint) (*UserCal, error) {
 		}
 	}
 	if rr == 0 {
-		return nil, fmt.Errorf("user calibration: point: C%d read 0 V", p.Ch)
+		return nil, fmt.Errorf("user calibration: point: CH%d read 0 V", p.Ch)
 	}
 	if err := out.check(); err != nil {
 		return nil, err
