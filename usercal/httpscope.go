@@ -224,11 +224,15 @@ func decodeDSF2Raw(b []byte, ch int, afterSeq uint64) (rec RawRecord, unchanged 
 		return rec, false, errors.New("raw record: bad frame header")
 	}
 	hlenU := uint64(binary.LittleEndian.Uint32(b[4:8]))
-	startU := (8 + hlenU + 7) &^ 7
-	if hlenU == 0 || startU > uint64(len(b)) {
+	if hlenU == 0 || hlenU > uint64(len(b)) {
 		return rec, false, errors.New("raw record: short header")
 	}
-	hlen, start := int(hlenU), int(startU)
+	hlen := int(hlenU)
+	startU := (8 + hlenU + 7) &^ 7
+	if startU > uint64(len(b)) {
+		return rec, false, errors.New("raw record: short header")
+	}
+	start := int(startU)
 	var hdr struct {
 		Seq       uint64   `json:"seq"`
 		Unchanged bool     `json:"unchanged"`

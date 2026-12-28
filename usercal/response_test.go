@@ -189,11 +189,14 @@ func TestFitResponsePeakedAndDipped(t *testing.T) {
 	//   gradual roll-off beyond 120 MHz.
 	resp := func(f float64) float64 {
 		// Base 2-pole rolloff
-		base := 1.0 / (1.0 + math.Pow(f/125e6, 2))
+		u := f / 125e6
+		base := 1.0 / (1.0 + u*u)
 		// +3.5 dB peak centered at 52 MHz
-		peak := 0.65 * math.Exp(-0.5*math.Pow((f-52e6)/12e6, 2))
+		p := (f - 52e6) / 12e6
+		peak := 0.65 * math.Exp(-0.5*p*p)
 		// Dip centered at 84 MHz
-		dip := 0.48 * math.Exp(-0.5*math.Pow((f-84e6)/11e6, 2))
+		d := (f - 84e6) / 11e6
+		dip := 0.48 * math.Exp(-0.5*d*d)
 		return (base + peak) * (1.0 - dip)
 	}
 	// Normalize so resp(0) == 1 exactly.
@@ -1555,16 +1558,22 @@ func TestResponsePeakHeap(t *testing.T) {
 
 // cancelAfterCtx cancels deterministically once Err() has been polled limit times.
 type cancelAfterCtx struct {
-	context.Context
 	limit int
 	calls atomic.Int32
+	done  chan struct{}
+	once  sync.Once
 }
+
+func (c *cancelAfterCtx) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *cancelAfterCtx) Done() <-chan struct{}       { return c.done }
+func (c *cancelAfterCtx) Value(any) any               { return nil }
 
 func (c *cancelAfterCtx) Err() error {
 	if int(c.calls.Add(1)) > c.limit {
+		c.once.Do(func() { close(c.done) })
 		return context.Canceled
 	}
-	return c.Context.Err()
+	return nil
 }
 
 // FitResponse honours context cancellation immediately before starting and
@@ -1584,7 +1593,7 @@ func TestFitResponseCancelAndPutBounds(t *testing.T) {
 		t.Errorf("pre-cancelled FitResponse err = %v, want context.Canceled", err)
 	}
 
-	midCtx := &cancelAfterCtx{Context: t.Context(), limit: 15}
+	midCtx := &cancelAfterCtx{limit: 15, done: make(chan struct{})}
 	if _, err := FitResponse(midCtx, recs, analog.ResponseDfHz); !errors.Is(err, context.Canceled) {
 		t.Errorf("mid-fit cancelled FitResponse err = %v, want context.Canceled", err)
 	}

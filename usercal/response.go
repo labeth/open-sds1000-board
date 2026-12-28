@@ -278,7 +278,6 @@ func (f *responseFitter) lockFundamental(ctx context.Context) error {
 		}
 		f.seedF0s[i] = f0i
 	}
-	re, im = nil, nil // release FFT scratch before comb evaluation
 
 	f0, err := f.refineSeedFundamental(ctx)
 	if err != nil {
@@ -489,27 +488,38 @@ func refineRecordF0(ctx context.Context, xw []float64, cg, f0, sampleS, seedP1 f
 // harmonics at m·(f±step) to sharpen curvature without biasing the peak).
 // TRLC-LINKS: REQ-BRD-015
 func harmonicTriplePower(ctx context.Context, xw []float64, f, step, sampleS float64, multi bool) (pLo, pMid, pHi float64, err error) {
-	harmonics := []int{1}
-	if multi {
-		harmonics = []int{1, 3, 5}
-	}
 	var bins [9]dftBin
 	var states [9]dftState
-	k := 0
-	for _, m := range harmonics {
-		mf := float64(m)
-		bins[k] = newDFTBin(2 * math.Pi * mf * (f - step) * sampleS)
-		bins[k+1] = newDFTBin(2 * math.Pi * mf * f * sampleS)
-		bins[k+2] = newDFTBin(2 * math.Pi * mf * (f + step) * sampleS)
-		k += 3
+	triple := func(m float64) [3]dftBin {
+		return [3]dftBin{
+			newDFTBin(2 * math.Pi * m * (f - step) * sampleS),
+			newDFTBin(2 * math.Pi * m * f * sampleS),
+			newDFTBin(2 * math.Pi * m * (f + step) * sampleS),
+		}
 	}
-	if err := evalDFTBins(ctx, xw, bins[:k], states[:k]); err != nil {
+	t1 := triple(1)
+	bins[0], bins[1], bins[2] = t1[0], t1[1], t1[2]
+	b, st := bins[:3], states[:3]
+	if multi {
+		t3 := triple(3)
+		t5 := triple(5)
+		bins[3], bins[4], bins[5] = t3[0], t3[1], t3[2]
+		bins[6], bins[7], bins[8] = t5[0], t5[1], t5[2]
+		b, st = bins[:], states[:]
+	}
+	if err := evalDFTBins(ctx, xw, b, st); err != nil {
 		return 0, 0, 0, err
 	}
-	for i := 0; i < k; i += 3 {
-		pLo += states[i].mag2(bins[i])
-		pMid += states[i+1].mag2(bins[i+1])
-		pHi += states[i+2].mag2(bins[i+2])
+	pLo = states[0].mag2(bins[0])
+	pMid = states[1].mag2(bins[1])
+	pHi = states[2].mag2(bins[2])
+	if multi {
+		pLo += states[3].mag2(bins[3])
+		pMid += states[4].mag2(bins[4])
+		pHi += states[5].mag2(bins[5])
+		pLo += states[6].mag2(bins[6])
+		pMid += states[7].mag2(bins[7])
+		pHi += states[8].mag2(bins[8])
 	}
 	return pLo, pMid, pHi, nil
 }
@@ -785,24 +795,30 @@ func (st dftState) mag2(b dftBin) float64 {
 // ctx between harmonic blocks.
 // TRLC-LINKS: REQ-BRD-015
 func evalDFTBins(ctx context.Context, x []float64, bins []dftBin, states []dftState) error {
+	if len(states) < len(bins) {
+		return errors.New("dft state buffer shorter than bin list")
+	}
 	clear(states)
 	for off := 0; off < len(x); off += respDFTChunk {
 		chunk := x[off:min(off+respDFTChunk, len(x))]
 		nextCheck := 0
-		for i := 0; i < len(bins); {
+		for i := 0; i < len(bins) && i < len(states); {
 			if i >= nextCheck {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
 				nextCheck = i + 32
 			}
-			if !bins[i].high {
-				if i+3 < len(bins) && !bins[i+1].high && !bins[i+2].high && !bins[i+3].high {
-					c0, c1, c2, c3 := bins[i].coeff, bins[i+1].coeff, bins[i+2].coeff, bins[i+3].coeff
-					s0, u0 := states[i].s, states[i].u
-					s1, u1 := states[i+1].s, states[i+1].u
-					s2, u2 := states[i+2].s, states[i+2].u
-					s3, u3 := states[i+3].s, states[i+3].u
+			remBins, remStates := bins[i:], states[i:]
+			if len(remBins) >= 4 && len(remStates) >= 4 {
+				b := (*[4]dftBin)(remBins)
+				st := (*[4]dftState)(remStates)
+				if !b[0].high && !b[1].high && !b[2].high && !b[3].high {
+					c0, c1, c2, c3 := b[0].coeff, b[1].coeff, b[2].coeff, b[3].coeff
+					s0, u0 := st[0].s, st[0].u
+					s1, u1 := st[1].s, st[1].u
+					s2, u2 := st[2].s, st[2].u
+					s3, u3 := st[3].s, st[3].u
 					for _, v := range chunk {
 						u0 += v - c0*s0
 						s0 += u0
@@ -813,51 +829,49 @@ func evalDFTBins(ctx context.Context, x []float64, bins []dftBin, states []dftSt
 						u3 += v - c3*s3
 						s3 += u3
 					}
-					states[i] = dftState{s: s0, u: u0}
-					states[i+1] = dftState{s: s1, u: u1}
-					states[i+2] = dftState{s: s2, u: u2}
-					states[i+3] = dftState{s: s3, u: u3}
+					st[0] = dftState{s: s0, u: u0}
+					st[1] = dftState{s: s1, u: u1}
+					st[2] = dftState{s: s2, u: u2}
+					st[3] = dftState{s: s3, u: u3}
 					i += 4
 					continue
 				}
-				c := bins[i].coeff
-				s, u := states[i].s, states[i].u
+				if b[0].high && b[1].high && b[2].high && b[3].high {
+					c0, c1, c2, c3 := b[0].coeff, b[1].coeff, b[2].coeff, b[3].coeff
+					s0, u0 := st[0].s, st[0].u
+					s1, u1 := st[1].s, st[1].u
+					s2, u2 := st[2].s, st[2].u
+					s3, u3 := st[3].s, st[3].u
+					for _, v := range chunk {
+						u0 = v - u0 + c0*s0
+						s0 = u0 - s0
+						u1 = v - u1 + c1*s1
+						s1 = u1 - s1
+						u2 = v - u2 + c2*s2
+						s2 = u2 - s2
+						u3 = v - u3 + c3*s3
+						s3 = u3 - s3
+					}
+					st[0] = dftState{s: s0, u: u0}
+					st[1] = dftState{s: s1, u: u1}
+					st[2] = dftState{s: s2, u: u2}
+					st[3] = dftState{s: s3, u: u3}
+					i += 4
+					continue
+				}
+			}
+			c := bins[i].coeff
+			s, u := states[i].s, states[i].u
+			if bins[i].high {
+				for _, v := range chunk {
+					u = v - u + c*s
+					s = u - s
+				}
+			} else {
 				for _, v := range chunk {
 					u += v - c*s
 					s += u
 				}
-				states[i] = dftState{s: s, u: u}
-				i++
-				continue
-			}
-			if i+3 < len(bins) && bins[i+1].high && bins[i+2].high && bins[i+3].high {
-				c0, c1, c2, c3 := bins[i].coeff, bins[i+1].coeff, bins[i+2].coeff, bins[i+3].coeff
-				s0, u0 := states[i].s, states[i].u
-				s1, u1 := states[i+1].s, states[i+1].u
-				s2, u2 := states[i+2].s, states[i+2].u
-				s3, u3 := states[i+3].s, states[i+3].u
-				for _, v := range chunk {
-					u0 = v - u0 + c0*s0
-					s0 = u0 - s0
-					u1 = v - u1 + c1*s1
-					s1 = u1 - s1
-					u2 = v - u2 + c2*s2
-					s2 = u2 - s2
-					u3 = v - u3 + c3*s3
-					s3 = u3 - s3
-				}
-				states[i] = dftState{s: s0, u: u0}
-				states[i+1] = dftState{s: s1, u: u1}
-				states[i+2] = dftState{s: s2, u: u2}
-				states[i+3] = dftState{s: s3, u: u3}
-				i += 4
-				continue
-			}
-			c := bins[i].coeff
-			s, u := states[i].s, states[i].u
-			for _, v := range chunk {
-				u = v - u + c*s
-				s = u - s
 			}
 			states[i] = dftState{s: s, u: u}
 			i++
@@ -1183,18 +1197,17 @@ func streamAndFitResponse(ctx context.Context, sc Scope, ch int, lastSeq uint64,
 		// earlier frames were still draining from pre-change settings.
 		if got > 0 && (!sameRate || len(rec.Samples) > 2*f.minN) {
 			switchNew := (!sameRate && rec.SampleS < curSampleS) || len(rec.Samples) > 2*f.minN
-			if switchNew && discards+got <= ResponseMaxDiscards {
+			switch {
+			case switchNew && discards+got <= ResponseMaxDiscards:
 				discards += got
 				f.reset()
 				curSampleS, maxN, reported = rec.SampleS, len(rec.Samples), -1
-			} else {
+			case discards+1 <= ResponseMaxDiscards:
 				discards++
-				if discards <= ResponseMaxDiscards {
-					continue
-				}
-				if !sameRate {
-					return analog.ChannelResponse{}, errors.New("the sample rate changed during capture. Nothing was changed")
-				}
+				continue
+			case !sameRate:
+				return analog.ChannelResponse{}, errors.New("the sample rate changed during capture. Nothing was changed")
+			default:
 				return analog.ChannelResponse{}, rejectedRecordError(rec)
 			}
 		}

@@ -129,17 +129,42 @@ func ParseUserCal(raw []byte) (*UserCal, error) {
 // check validates u, reading its zero trim's detents.
 // TRLC-LINKS: REQ-BRD-015
 func (u *UserCal) check() error {
-	if u.Zero != nil {
-		b, err := json.Marshal(u.Zero)
-		if err != nil {
-			return err
-		}
-		z, err := parseZeroTrim(b)
-		if err != nil {
-			return fmt.Errorf("user calibration: %w", err)
-		}
-		u.Zero = z
+	if err := u.checkZero(); err != nil {
+		return err
 	}
+	if err := u.checkPoints(); err != nil {
+		return err
+	}
+	if err := checkGainFactors("gain", u.Gain); err != nil {
+		return err
+	}
+	if err := checkGainFactors("offset_scale", u.OffsetScale); err != nil {
+		return err
+	}
+	return u.checkResponses()
+}
+
+// checkZero validates u.Zero and reads its detents.
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) checkZero() error {
+	if u.Zero == nil {
+		return nil
+	}
+	b, err := json.Marshal(u.Zero)
+	if err != nil {
+		return err
+	}
+	z, err := parseZeroTrim(b)
+	if err != nil {
+		return fmt.Errorf("user calibration: %w", err)
+	}
+	u.Zero = z
+	return nil
+}
+
+// checkPoints validates u.Points.
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) checkPoints() error {
 	for _, p := range u.Points {
 		if p.Ch != 1 && p.Ch != 2 {
 			return fmt.Errorf("user calibration: point: channel %d", p.Ch)
@@ -151,28 +176,34 @@ func (u *UserCal) check() error {
 			return fmt.Errorf("user calibration: point: CH%d at %g V/div read %g V for %g V, outside %g to %g", p.Ch, p.VdivV, p.ReadV, p.TrueV, userGainMin, userGainMax)
 		}
 	}
-	for _, t := range []struct {
-		name string
-		g    *GainFactors
-	}{{"gain", u.Gain}, {"offset_scale", u.OffsetScale}} {
-		g := t.g
-		if g == nil {
-			continue
+	return nil
+}
+
+// checkGainFactors validates a named GainFactors table.
+// TRLC-LINKS: REQ-BRD-015
+func checkGainFactors(name string, g *GainFactors) error {
+	if g == nil {
+		return nil
+	}
+	if len(g.VdivV) != len(g.C1) || len(g.VdivV) != len(g.C2) {
+		return fmt.Errorf("user calibration: %s: %d steps, %d/%d channel factors", name, len(g.VdivV), len(g.C1), len(g.C2))
+	}
+	for i, v := range g.VdivV {
+		if _, ok := PlanVdiv(v); !ok {
+			return fmt.Errorf("user calibration: %s: %g V/div is not a step", name, v)
 		}
-		if len(g.VdivV) != len(g.C1) || len(g.VdivV) != len(g.C2) {
-			return fmt.Errorf("user calibration: %s: %d steps, %d/%d channel factors", t.name, len(g.VdivV), len(g.C1), len(g.C2))
-		}
-		for i, v := range g.VdivV {
-			if _, ok := PlanVdiv(v); !ok {
-				return fmt.Errorf("user calibration: %s: %g V/div is not a step", t.name, v)
-			}
-			for ch, k := range [2]float64{g.C1[i], g.C2[i]} {
-				if !GainFactorOK(k) {
-					return fmt.Errorf("user calibration: %s: CH%d at %g V/div is %g, outside %g to %g", t.name, ch+1, v, k, userGainMin, userGainMax)
-				}
+		for ch, k := range [2]float64{g.C1[i], g.C2[i]} {
+			if !GainFactorOK(k) {
+				return fmt.Errorf("user calibration: %s: CH%d at %g V/div is %g, outside %g to %g", name, ch+1, v, k, userGainMin, userGainMax)
 			}
 		}
 	}
+	return nil
+}
+
+// checkResponses validates u.Response.
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) checkResponses() error {
 	var seenResp [2]bool
 	for _, r := range u.Response {
 		if r.Ch != 1 && r.Ch != 2 {
