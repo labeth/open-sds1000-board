@@ -227,12 +227,12 @@ func decodeDSF2Raw(b []byte, ch int, afterSeq uint64) (rec RawRecord, unchanged 
 	if hlenU == 0 || hlenU > uint64(len(b)) {
 		return rec, false, errors.New("raw record: short header")
 	}
-	hlen := int(hlenU)
+	hlen := int(hlenU) //nolint:gosec // G115: checked above to be at most len(b)
 	startU := (8 + hlenU + 7) &^ 7
 	if startU > uint64(len(b)) {
 		return rec, false, errors.New("raw record: short header")
 	}
-	start := int(startU)
+	start := int(startU) //nolint:gosec // G115: checked above to be at most len(b)
 	var hdr struct {
 		Seq       uint64   `json:"seq"`
 		Unchanged bool     `json:"unchanged"`
