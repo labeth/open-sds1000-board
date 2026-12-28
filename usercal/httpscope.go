@@ -58,11 +58,17 @@ func (h HTTPScope) do(ctx context.Context, method, path string, body any) ([]byt
 	}
 	res, err := h.client().Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	defer func() { _ = res.Body.Close() }()
 	out, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	if res.StatusCode/100 != 2 {

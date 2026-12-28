@@ -22,16 +22,17 @@ import (
 // a trim, whose channel 1 reads (1+gainErr) high, and whose input carries
 // in volts (NaN: open).
 type fakeScope struct {
-	rows    map[string]string
-	fe      *fakeFront
-	in      [2]float64
-	gainErr [2]float64
-	quiet   bool                               // no noise: an open input sits on one code
-	slope   [2]float64                         // the true offset slope over the built-in (0: 1)
-	zeroAt  func(ch int, vdiv float64) float64 // nil: zero
-	rawFn   func(ch int, afterSeq uint64) (RawRecord, error)
-	sets    int
-	dac     bool // the offset DAC's steps
+	rows     map[string]string
+	fe       *fakeFront
+	in       [2]float64
+	gainErr  [2]float64
+	quiet    bool                               // no noise: an open input sits on one code
+	slope    [2]float64                         // the true offset slope over the built-in (0: 1)
+	zeroAt   func(ch int, vdiv float64) float64 // nil: zero
+	rawStale []RawRecord                        // leading stale/short raw records returned before rawFn
+	rawFn    func(ch int, afterSeq uint64) (RawRecord, error)
+	sets     int
+	dac      bool // the offset DAC's steps
 }
 
 func zero(ch int, vdiv float64) float64 { return float64(ch+1) * .1 * vdiv * (1 - 2*float64(ch)) }
@@ -97,7 +98,18 @@ func (s *fakeScope) Record(context.Context) (codes [2][]uint8, vpc, off [2]float
 	return codes, vpc, off, nil
 }
 
-func (s *fakeScope) RawRecord(_ context.Context, ch int, afterSeq uint64) (RawRecord, error) {
+func (s *fakeScope) RawRecord(ctx context.Context, ch int, afterSeq uint64) (RawRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return RawRecord{}, err
+	}
+	if len(s.rawStale) > 0 {
+		rec := s.rawStale[0]
+		s.rawStale = s.rawStale[1:]
+		if rec.Seq == 0 {
+			rec.Seq = afterSeq + 1
+		}
+		return rec, nil
+	}
 	if s.rawFn != nil {
 		return s.rawFn(ch, afterSeq)
 	}

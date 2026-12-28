@@ -3,17 +3,22 @@
 package usercal
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/labeth/open-sds1000-board/analog"
 )
@@ -228,7 +233,7 @@ func TestFitResponsePeakedAndDipped(t *testing.T) {
 }
 
 // Higher fundamental frequencies up to 5 MHz (where odd harmonics are 10 MHz
-// apart and fall back to the 6 MHz local-mean window) still recover accurately.
+// apart and are linearly interpolated between harmonics) still recover accurately.
 // TRLC-LINKS: REQ-BRD-015
 func TestFitResponseFiveMHzFallbackWindow(t *testing.T) {
 	const (
@@ -413,9 +418,9 @@ func TestFitResponseRefusals(t *testing.T) {
 // modifying the calibration and still restores settings.
 // TRLC-LINKS: REQ-BRD-015
 func TestResponseRoute(t *testing.T) {
-	origRecs, origSettle := ResponseRecords, ResponseSettle
-	defer func() { ResponseRecords, ResponseSettle = origRecs, origSettle }()
-	ResponseRecords, ResponseSettle = 16, 0
+	origRecs, origSettle, origWait := ResponseRecords, ResponseSettle, ResponseFullRateWait
+	defer func() { ResponseRecords, ResponseSettle, ResponseFullRateWait = origRecs, origSettle, origWait }()
+	ResponseRecords, ResponseSettle, ResponseFullRateWait = 16, 0, 40*time.Millisecond
 
 	resp := func(f float64) float64 {
 		u := f / 90e6
@@ -647,5 +652,377 @@ func TestHTTPScopeRawRecord(t *testing.T) {
 	}
 	if err := h.EndRawLease(t.Context()); err != nil || !ended.Load() {
 		t.Errorf("EndRawLease: err=%v, ended=%v", err, ended.Load())
+	}
+}
+
+// A 5 MHz ideal square (odd harmonics 10 MHz apart on a 4 MHz grid) through a
+// smooth 2-pole response recovers within 0.3 dB at every grid point without
+// repeated neighbouring points, and still stops at the last grid point with
+// kept harmonics on both sides.
+// TRLC-LINKS: REQ-BRD-015
+func TestFitResponseSparseHarmonics(t *testing.T) {
+	const (
+		sampleS  = 1e-9
+		n        = 16384
+		count    = 60
+		f0       = 5.0e6
+		fc       = 80e6
+		vpp      = 150.0
+		noiseStd = 0.5
+	)
+	resp := func(f float64) float64 {
+		u := f / fc
+		return 1.0 / (1.0 + u*u)
+	}
+	recs := synthSquareRecords(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, false, resp)
+	got, err := FitResponse(recs, analog.ResponseDfHz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.H) != 51 { // 0..200 MHz in 4 MHz steps
+		t.Fatalf("got %d points, want 51 (0..200 MHz)", len(got.H))
+	}
+	for i, h := range got.H {
+		f := float64(i) * got.DfHz
+		want := resp(f) / resp(f0)
+		if i == 0 {
+			want = 1
+		}
+		if errDB := math.Abs(20 * math.Log10(h/want)); errDB > 0.3 {
+			t.Errorf("at %.0f MHz: got %.4f, want %.4f (%.2f dB > 0.3 dB)", f/1e6, h, want, errDB)
+		}
+	}
+	// Above the 5 MHz fundamental (index >= 2: 8..200 MHz; 0 and 4 MHz are
+	// both anchored to 1.0 between DC and f0), no two neighbouring grid points
+	// may repeat on a strictly rolling-off 2-pole response.
+	for i := 2; i < len(got.H); i++ {
+		if got.H[i] == got.H[i-1] {
+			t.Errorf("repeated neighbour at %.0f MHz and %.0f MHz: %.6f",
+				float64(i-1)*got.DfHz/1e6, float64(i)*got.DfHz/1e6, got.H[i])
+		}
+	}
+
+	// Table must still stop at the last grid frequency with kept harmonics on
+	// both sides: if harmonics vanish above 105 MHz, the table ends at 104 MHz
+	// (27 points: 0..104 MHz), never extrapolating to 108 MHz.
+	bandLimited := func(f float64) float64 {
+		if f > 110e6 {
+			return 0
+		}
+		return resp(f)
+	}
+	recsBL := synthSquareRecords(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, false, bandLimited)
+	gotBL, err := FitResponse(recsBL, analog.ResponseDfHz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if topMHz := float64(len(gotBL.H)-1) * gotBL.DfHz / 1e6; topMHz != 104 {
+		t.Errorf("band-limited top grid point = %.0f MHz (%d points), want 104 MHz (27 points)", topMHz, len(gotBL.H))
+	}
+}
+
+// Stale non-full-rate or short leading records after the settings change are
+// discarded until a full-rate record with enough samples arrives; during
+// collection up to 10 bad records are discarded and more than 10 refuse.
+// TRLC-LINKS: REQ-BRD-015
+func TestMeasureResponseStaleAndMidRunDiscards(t *testing.T) {
+	origRecs, origSettle, origWait := ResponseRecords, ResponseSettle, ResponseFullRateWait
+	defer func() { ResponseRecords, ResponseSettle, ResponseFullRateWait = origRecs, origSettle, origWait }()
+	ResponseRecords, ResponseSettle, ResponseFullRateWait = 16, 0, 40*time.Millisecond
+
+	resp := func(f float64) float64 {
+		u := f / 90e6
+		return 1.0 / (1.0 + u*u)
+	}
+	synth := synthSquareRecords(ResponseRecords+4, 16384, 1e-9, 1e6, 0.5, 150, 128, 0.5, false, resp)
+
+	t.Run("stale leading records discarded before counting", func(t *testing.T) {
+		s := newFake()
+		s.rows["ch1.on"], s.rows["ch2.on"] = "On", "On"
+		s.rows["time.tdiv"] = "500us"
+		s.rawStale = []RawRecord{
+			{Samples: make([]float64, 4096), SampleS: 16e-9, FullRate: false},
+			{Samples: make([]float64, 4096), SampleS: 16e-9, FullRate: false},
+			{Samples: make([]float64, 512), SampleS: 1e-9, FullRate: true},
+			{Samples: make([]float64, 4096), SampleS: 16e-9, FullRate: false},
+		}
+		var goodIdx int
+		s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
+			rec := synth[goodIdx%len(synth)]
+			goodIdx++
+			rec.Seq = afterSeq + 1
+			return rec, nil
+		}
+		var sawCountWhileStale bool
+		report := func(text string, _ float64) {
+			if len(s.rawStale) > 0 && strings.Contains(text, "(1/") {
+				sawCountWhileStale = true
+			}
+		}
+		_, res, err := MeasureResponse(t.Context(), s, nil, 1, "", report)
+		if err != nil {
+			t.Fatalf("MeasureResponse failed after stale leading records: %v", err)
+		}
+		if sawCountWhileStale {
+			t.Error("started counting records before stale leading records were drained")
+		}
+		if len(res.H) < 25 {
+			t.Errorf("got %d response points, want >= 25", len(res.H))
+		}
+		if s.rows["ch2.on"] != "On" || s.rows["time.tdiv"] != "500us" {
+			t.Errorf("settings not restored: %v", s.rows)
+		}
+	})
+
+	t.Run("up to 10 mid-run discards succeed", func(t *testing.T) {
+		s := newFake()
+		s.rows["ch1.on"], s.rows["ch2.on"] = "On", "On"
+		var call, goodIdx int
+		s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
+			call++
+			// Call 1 is warm-up full-rate; call 2 is record 1 (16384 samples); then
+			// inject 10 bad records interleaved during collection: 6 non-full-rate,
+			// 2 under 1024 samples, and 2 far shorter than the 16384-sample records.
+			if call >= 3 && call <= 21 && call%2 == 1 {
+				switch {
+				case call <= 13:
+					return RawRecord{Seq: afterSeq + 1, Samples: make([]float64, 4096), SampleS: 16e-9, FullRate: false}, nil
+				case call <= 17:
+					return RawRecord{Seq: afterSeq + 1, Samples: make([]float64, 512), SampleS: 1e-9, FullRate: true}, nil
+				default:
+					return RawRecord{Seq: afterSeq + 1, Samples: make([]float64, 2048), SampleS: 1e-9, FullRate: true}, nil
+				}
+			}
+			rec := synth[goodIdx%len(synth)]
+			goodIdx++
+			rec.Seq = afterSeq + 1
+			return rec, nil
+		}
+		_, res, err := MeasureResponse(t.Context(), s, nil, 1, "", nil)
+		if err != nil {
+			t.Fatalf("MeasureResponse failed with 10 mid-run discards: %v", err)
+		}
+		if len(res.H) < 25 {
+			t.Errorf("got %d response points, want >= 25", len(res.H))
+		}
+	})
+
+	t.Run("more than 10 mid-run discards refuse", func(t *testing.T) {
+		s := newFake()
+		s.rows["ch1.on"], s.rows["ch2.on"] = "On", "On"
+		s.rows["time.tdiv"] = "500us"
+		var call, goodIdx int
+		s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
+			call++
+			// Call 1 is warm-up full-rate; calls 2..12 are 11 non-full-rate records.
+			if call >= 2 && call <= 12 {
+				return RawRecord{Seq: afterSeq + 1, Samples: make([]float64, 4096), SampleS: 16e-9, FullRate: false}, nil
+			}
+			rec := synth[goodIdx%len(synth)]
+			goodIdx++
+			rec.Seq = afterSeq + 1
+			return rec, nil
+		}
+		_, _, err := MeasureResponse(t.Context(), s, nil, 1, "", nil)
+		if err == nil || !strings.Contains(err.Error(), "full sample rate") {
+			t.Fatalf("11 discards: err = %v, want refusal mentioning full sample rate", err)
+		}
+		if call != 12 {
+			t.Errorf("stopped on call %d, want 12 (1 warm + 11 discards)", call)
+		}
+		if s.rows["ch2.on"] != "On" || s.rows["time.tdiv"] != "500us" {
+			t.Errorf("settings not restored after refusal: %v", s.rows)
+		}
+	})
+
+	t.Run("no full-rate record within wait refuses with sample interval", func(t *testing.T) {
+		s := newFake()
+		s.rows["ch1.on"], s.rows["ch2.on"] = "On", "On"
+		s.rows["time.tdiv"] = "500us"
+		s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
+			return RawRecord{Seq: afterSeq + 1, Samples: make([]float64, 4096), SampleS: 16e-9, FullRate: false}, nil
+		}
+		_, _, err := MeasureResponse(t.Context(), s, nil, 1, "", nil)
+		if err == nil {
+			t.Fatal("expected refusal when no full-rate record arrives")
+		}
+		for _, want := range []string{"16 ns", "one channel at the full rate"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not contain %q", err.Error(), want)
+			}
+		}
+		if s.rows["ch2.on"] != "On" || s.rows["time.tdiv"] != "500us" {
+			t.Errorf("settings not restored after timeout: %v", s.rows)
+		}
+	})
+}
+
+// When the client closes the POST /api/usercal/response request mid-run, the
+// screen text says so in plain words (never an internal HTTP URL), the raw
+// lease is ended, and the scope settings are restored.
+// TRLC-LINKS: REQ-BRD-015
+func TestResponseClosedRequest(t *testing.T) {
+	origRecs, origSettle := ResponseRecords, ResponseSettle
+	defer func() { ResponseRecords, ResponseSettle = origRecs, origSettle }()
+	ResponseRecords, ResponseSettle = 16, 0
+
+	var rowMu sync.Mutex
+	rows := map[string]string{
+		"ch1.on": "On", "ch2.on": "On",
+		"ch1.probe": "10x", "ch2.probe": "1x",
+		"ch1.vdiv": "1V", "ch2.vdiv": "500mV",
+		"ch1.offset": "0V", "ch2.offset": "0V",
+		"ch1.coupling": "DC", "ch2.coupling": "DC",
+		"time.tdiv": "500us",
+		"trig.type": "Pulse", "trig.edge": "C2 Fall", "trig.mode": "Normal",
+		"acq.mode": "Average",
+	}
+	var frameCalls atomic.Int32
+	var leaseEnded atomic.Bool
+	inFlight := make(chan struct{})
+	var closeInFlight sync.Once
+
+	pl := make([]byte, 4096)
+	for i := range pl {
+		pl[i] = 128
+	}
+
+	scopeMux := http.NewServeMux()
+	scopeMux.HandleFunc("GET /api/sheets", func(w http.ResponseWriter, _ *http.Request) {
+		rowMu.Lock()
+		var list []map[string]string
+		for id, text := range rows {
+			list = append(list, map[string]string{"ID": id, "Text": text})
+		}
+		rowMu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"Tabs": []any{map[string]any{"Rows": list}}})
+	})
+	scopeMux.HandleFunc("POST /api/sheets/set", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Row   string   `json:"row"`
+			Text  string   `json:"text"`
+			Value *float64 `json:"value"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		rowMu.Lock()
+		if body.Value != nil {
+			rows[body.Row] = fmt.Sprintf("%g", *body.Value)
+		} else {
+			rows[body.Row] = body.Text
+		}
+		rowMu.Unlock()
+		_, _ = w.Write([]byte(`{}`))
+	})
+	scopeMux.HandleFunc("GET /api/frame.bin", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("lease") == "raw" && q.Get("end") == "1" {
+			leaseEnded.Store(true)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		n := frameCalls.Add(1)
+		if n <= 2 {
+			_, _ = w.Write(buildDSF2(map[string]any{
+				"seq": n, "raw": true, "content": "raw-full-rate", "sample_s": 1e-9, "acq_decim": 1,
+				"traces": []map[string]any{{"ch": 0, "fmt": map[string]any{"bits": 8, "storage": "u8", "frac": 0}}},
+				"segs":   []map[string]any{{"ch": 0, "role": "raw", "storage": "u8", "n": len(pl), "at": 0}},
+			}, pl))
+			return
+		}
+		closeInFlight.Do(func() { close(inFlight) })
+		<-r.Context().Done()
+	})
+	scopeSrv := httptest.NewServer(scopeMux)
+	defer scopeSrv.Close()
+
+	fe := &fakeFront{}
+	var busyMu sync.Mutex
+	var lastBusy string
+	svc := &Service{
+		Path:  filepath.Join(t.TempDir(), analog.UserCalFile("cml")),
+		Front: fe,
+		Scope: HTTPScope{Base: scopeSrv.URL},
+		Apply: func(u *analog.UserCal) { fe.u = u },
+		Busy: func(text string, _ float64) {
+			busyMu.Lock()
+			lastBusy = text
+			busyMu.Unlock()
+		},
+	}
+	mux := http.NewServeMux()
+	for _, r := range svc.Routes() {
+		mux.HandleFunc(r.Pattern, r.Handler)
+	}
+
+	reqCtx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequestWithContext(reqCtx, http.MethodPost, "/api/usercal/response?ch=1", nil))
+	}()
+
+	select {
+	case <-inFlight:
+		cancel()
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for in-flight raw record request")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not finish after request was cancelled")
+	}
+
+	busyMu.Lock()
+	screen := lastBusy
+	busyMu.Unlock()
+	if !strings.HasPrefix(screen, "Response calibration stopped\n") {
+		t.Errorf("screen text = %q, want Response calibration stopped header", screen)
+	}
+	for _, bad := range []string{"http://", "https://", "/api/", "frame.bin", "context canceled"} {
+		if strings.Contains(screen, bad) {
+			t.Errorf("screen text %q leaks %q", screen, bad)
+		}
+	}
+	if !strings.Contains(strings.ToLower(screen), "closed") {
+		t.Errorf("screen text %q does not say in plain words that the request was closed", screen)
+	}
+
+	// Progress route reports the same plain message.
+	prec := httptest.NewRecorder()
+	mux.ServeHTTP(prec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/usercal/progress", nil))
+	var p Progress
+	if err := json.Unmarshal(prec.Body.Bytes(), &p); err != nil || p.Running || p.Text != screen {
+		t.Errorf("progress = %+v (err=%v), want not running with text %q", p, err, screen)
+	}
+
+	// Direct check that stopped() never leaks a URL even if given a *url.Error.
+	uErr := &url.Error{
+		Op:  "Get",
+		URL: "http://127.0.0.1:8080/api/frame.bin?raw=1&lease=raw&since=1019&waitms=2000",
+		Err: context.Canceled,
+	}
+	if got := stopped(uErr); strings.Contains(got, "http://") || strings.Contains(got, "/api/") || !strings.Contains(strings.ToLower(got), "closed") {
+		t.Errorf("stopped(url.Error{Canceled}) = %q", got)
+	}
+
+	// Settings and raw lease were restored, and calibration was untouched.
+	if !leaseEnded.Load() {
+		t.Error("EndRawLease was not called after cancelled request")
+	}
+	rowMu.Lock()
+	for id, want := range map[string]string{
+		"ch1.on": "On", "ch2.on": "On", "time.tdiv": "500us",
+		"trig.type": "Pulse", "trig.edge": "C2 Fall", "trig.mode": "Normal", "acq.mode": "Average",
+	} {
+		if rows[id] != want {
+			t.Errorf("row %s = %q after restore, want %q", id, rows[id], want)
+		}
+	}
+	rowMu.Unlock()
+	if fe.UserCal() != nil {
+		t.Errorf("calibration modified on cancelled run: %+v", fe.UserCal())
 	}
 }

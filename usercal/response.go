@@ -18,9 +18,11 @@ import (
 
 // Response measurement parameters.
 var (
-	ResponseRecords = 60                     // records averaged for the harmonic comb
-	ResponseTdiv    = 5e-6                   // time/div giving tens of thousands of full-rate samples
-	ResponseSettle  = 500 * time.Millisecond // wait after changing timebase, channels and trigger
+	ResponseRecords      = 60                     // records averaged for the harmonic comb
+	ResponseTdiv         = 5e-6                   // time/div giving tens of thousands of full-rate samples
+	ResponseSettle       = 500 * time.Millisecond // wait after changing timebase, channels and trigger
+	ResponseFullRateWait = 6 * time.Second        // wait for the first full-rate record after changing settings
+	ResponseMaxDiscards  = 10                     // non-full-rate or short records discarded during collection
 )
 
 const (
@@ -33,10 +35,11 @@ const (
 	respMaxEvenRatio = 0.05  // maximum 2nd or 4th harmonic relative to fundamental
 	respMinSNR       = 4.0   // minimum signal-to-floor ratio to keep an odd harmonic
 	respWeightCap    = 20.0  // cap on signal-to-floor weight when resampling
-	respWinNarrowHz  = 3e6   // preferred local-mean half-window, Hz
-	respWinWideHz    = 6e6   // fallback local-mean half-window, Hz
+	respWinNarrowHz  = 3e6   // local-mean half-window when well-populated, Hz
+	respMaxBridgeHz  = 12e6  // maximum frequency gap bridged by linear interpolation for dense combs, Hz
 	respMaxGridHz    = 200e6 // highest grid frequency stored, Hz
 	respMinCycles    = 4.0   // minimum cycles per record to separate harmonics cleanly
+	respMinSamples   = 1024  // fewest samples in one usable raw record
 )
 
 // keptHarmonic is one odd harmonic kept above the noise floor.
@@ -107,7 +110,7 @@ func validateRawRecords(records []RawRecord) (sampleS float64, minN int, err err
 			}
 			minN = min(minN, len(r.Samples))
 		}
-		if len(r.Samples) < 1024 {
+		if len(r.Samples) < respMinSamples {
 			return 0, 0, fmt.Errorf("record %d has only %d samples", i+1, len(r.Samples))
 		}
 		for _, v := range r.Samples {
@@ -238,7 +241,7 @@ func measureComb(windowed [][]float64, cg []float64, f0, sampleS, dfHz float64) 
 		return nil, fmt.Errorf("not a 50 %% duty square wave: even harmonics are %.1f %% (2nd) and %.1f %% (4th) of the fundamental (limit 5 %%)", 100*a2/a1, 100*a4/a1)
 	}
 	maxGrid := math.Min(respMaxGridHz, float64(analog.ResponseMaxPoints-1)*dfHz)
-	evalMax := maxGrid + math.Max(respWinWideHz, 2*f0)
+	evalMax := maxGrid + math.Max(respWinNarrowHz, 2*f0)
 	kept := []keptHarmonic{{freq: f0, h: 1, weight: snrWeight(a1, floor1)}}
 	for m := 3; ; m += 2 {
 		freq := float64(m) * f0
@@ -277,9 +280,12 @@ func snrWeight(amp, floor float64) float64 {
 	return math.Min(amp/floor, respWeightCap)
 }
 
-// resampleComb resamples kept harmonics onto 0, dfHz, 2·dfHz, ... by weighted
-// local mean (within 3 MHz, else 6 MHz), up to the highest grid frequency that
-// still has kept harmonics on both sides (at most 200 MHz).
+// resampleComb resamples kept harmonics onto 0, dfHz, 2·dfHz, ... using a
+// weighted local mean where the ±3 MHz window holds harmonics on both sides
+// or at least three of them, and linear interpolation in frequency between
+// the nearest kept harmonics below and above (with h=1 at 0 Hz as the lower
+// anchor) otherwise, up to the highest grid frequency that still has kept
+// harmonics on both sides (at most 200 MHz).
 // TRLC-LINKS: REQ-BRD-015
 func resampleComb(kept []keptHarmonic, dfHz, f0 float64) ([]float64, error) {
 	if len(kept) < 2 {
@@ -296,15 +302,12 @@ func resampleComb(kept []keptHarmonic, dfHz, f0 float64) ([]float64, error) {
 	}
 	h := make([]float64, 0, kMax+1)
 	h = append(h, 1.0)
-	maxBridge := math.Max(2*respWinWideHz, 4*f0)
+	maxBridge := math.Max(respMaxBridgeHz, 4*f0)
 	for k := 1; k <= kMax; k++ {
 		fg := float64(k) * dfHz
 		v, ok := localWeightedMean(kept, fg, respWinNarrowHz)
 		if !ok {
-			v, ok = localWeightedMean(kept, fg, respWinWideHz)
-		}
-		if !ok {
-			v, ok = bridgeHarmonicGap(kept, fg, maxBridge)
+			v, ok = interpolateHarmonics(kept, fg, maxBridge)
 			if !ok {
 				break
 			}
@@ -321,32 +324,48 @@ func resampleComb(kept []keptHarmonic, dfHz, f0 float64) ([]float64, error) {
 }
 
 // localWeightedMean is the weighted mean of kept harmonics within halfWin Hz
-// of fg.
+// of fg, kept only when the window holds harmonics on both sides of fg or at
+// least three of them so sparse combs interpolate instead of stepping.
 // TRLC-LINKS: REQ-BRD-015
 func localWeightedMean(kept []keptHarmonic, fg, halfWin float64) (float64, bool) {
-	var sumWH, sumW float64
+	var (
+		sumWH, sumW        float64
+		count              int
+		hasBelow, hasAbove bool
+	)
 	for _, kh := range kept {
 		if math.Abs(kh.freq-fg) <= halfWin {
 			sumWH += kh.weight * kh.h
 			sumW += kh.weight
+			count++
+			switch {
+			case kh.freq < fg:
+				hasBelow = true
+			case kh.freq > fg:
+				hasAbove = true
+			}
 		}
 	}
-	if sumW == 0 {
+	if sumW == 0 || (count < 3 && !(hasBelow && hasAbove)) {
 		return 0, false
 	}
 	return sumWH / sumW, true
 }
 
-// bridgeHarmonicGap linearly interpolates across a narrow gap where no kept
-// harmonic fell within 6 MHz (for example a single harmonic dropped in a dip),
-// returning false when the bracketing harmonics are more than maxSpan apart.
+// interpolateHarmonics linearly interpolates in frequency between the nearest
+// kept harmonics below and above fg (with h=1 at 0 Hz as the lower anchor),
+// returning false when no kept harmonic sits at or above fg or when the
+// bracketing harmonics are more than maxSpan apart.
 // TRLC-LINKS: REQ-BRD-015
-func bridgeHarmonicGap(kept []keptHarmonic, fg, maxSpan float64) (float64, bool) {
+func interpolateHarmonics(kept []keptHarmonic, fg, maxSpan float64) (float64, bool) {
 	loF, loH := 0.0, 1.0
 	hasHi := false
 	var hiF, hiH float64
 	for _, kh := range kept {
-		if kh.freq <= fg {
+		if kh.freq == fg {
+			return kh.h, true
+		}
+		if kh.freq < fg {
 			loF, loH = kh.freq, kh.h
 		} else {
 			hiF, hiH, hasHi = kh.freq, kh.h, true
@@ -530,6 +549,126 @@ func parseProbe(t string) (float64, error) {
 	return p, nil
 }
 
+// rawRecordOK reports whether rec is at the full sample rate with a valid
+// sample interval and at least minSamples samples.
+// TRLC-LINKS: REQ-BRD-015
+func rawRecordOK(rec RawRecord, minSamples int) bool {
+	return rec.FullRate &&
+		rec.SampleS > 0 && !math.IsNaN(rec.SampleS) && !math.IsInf(rec.SampleS, 0) &&
+		len(rec.Samples) >= minSamples
+}
+
+// formatSampleInterval formats a sample interval in seconds for operator
+// messages (e.g. "16 ns", "1 us").
+// TRLC-LINKS: REQ-BRD-015
+func formatSampleInterval(s float64) string {
+	if math.IsNaN(s) || math.IsInf(s, 0) || s <= 0 {
+		return fmt.Sprintf("%g s", s)
+	}
+	switch {
+	case s < 1e-6:
+		return fmt.Sprintf("%.3g ns", s*1e9)
+	case s < 1e-3:
+		return fmt.Sprintf("%.3g us", s*1e6)
+	case s < 1:
+		return fmt.Sprintf("%.3g ms", s*1e3)
+	default:
+		return fmt.Sprintf("%.3g s", s)
+	}
+}
+
+// noFullRateError describes what the scope gave when no full-rate record
+// with enough samples arrived within ResponseFullRateWait.
+// TRLC-LINKS: REQ-BRD-015
+func noFullRateError(rec RawRecord) error {
+	iv := formatSampleInterval(rec.SampleS)
+	if rec.FullRate && len(rec.Samples) < respMinSamples {
+		return fmt.Errorf("no full-rate record arrived with enough samples (scope gave %s sample interval, %d samples): one channel at the full rate is needed. Nothing was changed", iv, len(rec.Samples))
+	}
+	return fmt.Errorf("no full-rate record arrived (scope gave %s sample interval): one channel at the full rate is needed. Nothing was changed", iv)
+}
+
+// rejectedRecordError describes why a record exceeded the discard limit during
+// collection.
+// TRLC-LINKS: REQ-BRD-015
+func rejectedRecordError(rec RawRecord) error {
+	if !rec.FullRate {
+		return errors.New("the record is not at the full sample rate. Nothing was changed")
+	}
+	if math.IsNaN(rec.SampleS) || math.IsInf(rec.SampleS, 0) || rec.SampleS <= 0 {
+		return fmt.Errorf("record has invalid sample interval %g s. Nothing was changed", rec.SampleS)
+	}
+	return fmt.Errorf("the record has only %d samples. Nothing was changed", len(rec.Samples))
+}
+
+// waitForFullRate discards stale or short records after the settings change
+// until one arrives at the full sample rate with enough samples (for up to
+// ResponseFullRateWait), returning its sequence number to seed collection.
+// TRLC-LINKS: REQ-BRD-015
+func waitForFullRate(ctx context.Context, sc Scope, ch int) (uint64, error) {
+	deadline := time.Now().Add(ResponseFullRateWait)
+	var lastSeq uint64
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		t0 := time.Now()
+		rec, err := sc.RawRecord(ctx, ch-1, lastSeq)
+		if err != nil {
+			return 0, err
+		}
+		lastSeq = rec.Seq
+		if rawRecordOK(rec, respMinSamples) {
+			return lastSeq, nil
+		}
+		if !time.Now().Before(deadline) {
+			return 0, noFullRateError(rec)
+		}
+		if pad := min(10*time.Millisecond-time.Since(t0), time.Until(deadline)); pad > 0 {
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(pad):
+			}
+		}
+	}
+}
+
+// collectRawRecords gathers ResponseRecords full-rate records for channel ch,
+// discarding up to ResponseMaxDiscards non-full-rate or far-too-short records
+// along the way.
+// TRLC-LINKS: REQ-BRD-015
+func collectRawRecords(ctx context.Context, sc Scope, ch int, lastSeq uint64, report Report) ([]RawRecord, error) {
+	nRec := max(ResponseRecords, 1)
+	recs := make([]RawRecord, 0, nRec)
+	discards, maxN, reported := 0, 0, -1
+	for len(recs) < nRec {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(recs) != reported {
+			reported = len(recs)
+			report.tell(fmt.Sprintf("Response calibration: CH%d (%d/%d)", ch, len(recs)+1, nRec), float64(len(recs))/float64(nRec))
+		}
+		rec, err := sc.RawRecord(ctx, ch-1, lastSeq)
+		if err != nil {
+			return nil, err
+		}
+		lastSeq = rec.Seq
+		minN := max(respMinSamples, maxN/2)
+		if !rawRecordOK(rec, minN) {
+			discards++
+			if discards > ResponseMaxDiscards {
+				return nil, rejectedRecordError(rec)
+			}
+			continue
+		}
+		maxN = max(maxN, len(rec.Samples))
+		recs = append(recs, rec)
+	}
+	return recs, nil
+}
+
 // MeasureResponse measures channel ch's (1 or 2) magnitude response (front end
 // and probe together) from a fast-edged square wave (0.5 to 5 MHz, about 50 %
 // duty) fed to that input. It turns the other channel off so the scope samples
@@ -578,28 +717,13 @@ func MeasureResponse(ctx context.Context, sc Scope, u *analog.UserCal, ch int, c
 		case <-time.After(ResponseSettle):
 		}
 	}
-	// Drop one record captured across the settings change and seed lastSeq.
-	warm, err := sc.RawRecord(ctx, ch-1, 0)
+	lastSeq, err := waitForFullRate(ctx, sc, ch)
 	if err != nil {
 		return nil, analog.ChannelResponse{}, err
 	}
-	lastSeq := warm.Seq
-	nRec := max(ResponseRecords, 1)
-	recs := make([]RawRecord, 0, nRec)
-	for i := range nRec {
-		if err := ctx.Err(); err != nil {
-			return nil, analog.ChannelResponse{}, err
-		}
-		report.tell(fmt.Sprintf("Response calibration: CH%d (%d/%d)", ch, i+1, nRec), float64(i)/float64(nRec))
-		rec, err := sc.RawRecord(ctx, ch-1, lastSeq)
-		if err != nil {
-			return nil, analog.ChannelResponse{}, err
-		}
-		if !rec.FullRate {
-			return nil, analog.ChannelResponse{}, errors.New("the record is not at the full sample rate. Nothing was changed")
-		}
-		lastSeq = rec.Seq
-		recs = append(recs, rec)
+	recs, err := collectRawRecords(ctx, sc, ch, lastSeq, report)
+	if err != nil {
+		return nil, analog.ChannelResponse{}, err
 	}
 	res, err := FitResponse(recs, analog.ResponseDfHz)
 	if err != nil {

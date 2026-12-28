@@ -17,6 +17,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -407,10 +408,18 @@ func ZeroSummary(steps []ZeroResult) string {
 	return b.String()
 }
 
-// stopped is a procedure's error as the screen shows it: a line a
-// sentence and a line a clause after the first colon.
+// stopped is a procedure's error as the screen shows it: a closed request in
+// plain words, otherwise a line a sentence and a line a clause after the first
+// colon (with any internal HTTP URL stripped).
 // TRLC-LINKS: REQ-BRD-015
 func stopped(err error) string {
+	if errors.Is(err, context.Canceled) {
+		return "the request that started it was closed.\nNothing was changed"
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		err = ue.Err
+	}
 	t := strings.ReplaceAll(err.Error(), ". ", ".\n")
 	return strings.Replace(t, ": ", ":\n", 1)
 }
