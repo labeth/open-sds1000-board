@@ -11,16 +11,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 )
 
 // HTTPScope is a Scope over a scope's web API at Base ("http://127.0.0.1:8080"):
-// the settings rows (/api/sheets, /api/sheets/set) and the record
-// (/api/record.bin).
+// the settings rows (/api/sheets, /api/sheets/set), the record
+// (/api/record.bin) and full-rate raw frames (/api/frame.bin?raw=1&lease=raw).
 type HTTPScope struct {
 	Base   string
 	Client *http.Client // nil: a client with a 15 s timeout
 }
+
+// RawRecordWait bounds how long HTTPScope.RawRecord retries unchanged replies
+// before giving up.
+var RawRecordWait = 6 * time.Second
 
 var _ Scope = HTTPScope{}
 
@@ -162,4 +167,153 @@ func (h HTTPScope) Record(ctx context.Context) (codes [2][]uint8, vpc, off [2]fl
 	}
 	codes = [2][]uint8{d[:hdr.N], d[hdr.N : 2*hdr.N]}
 	return codes, [2]float64{hdr.Vpc1, hdr.Vpc2}, [2]float64{hdr.Off1, hdr.Off2}, nil
+}
+
+// RawRecord takes one channel's un-windowed raw frame over /api/frame.bin
+// (raw=1&lease=raw) in DSF2 wire layout, preserving Q8.8 fractional bits when
+// the scope sends u16 precision words.
+// TRLC-LINKS: REQ-BRD-015
+func (h HTTPScope) RawRecord(ctx context.Context, ch int, afterSeq uint64) (RawRecord, error) {
+	if ch != 0 && ch != 1 {
+		return RawRecord{}, fmt.Errorf("raw record: channel %d, want 0 or 1", ch)
+	}
+	deadline := time.Now().Add(RawRecordWait)
+	path := fmt.Sprintf("/api/frame.bin?raw=1&lease=raw&since=%d&waitms=2000", afterSeq)
+	for {
+		b, err := h.do(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return RawRecord{}, err
+		}
+		rec, unchanged, err := decodeDSF2Raw(b, ch, afterSeq)
+		if err != nil {
+			return RawRecord{}, err
+		}
+		if !unchanged {
+			return rec, nil
+		}
+		if time.Now().After(deadline) {
+			return RawRecord{}, errors.New("raw record: no new frame came in time")
+		}
+		select {
+		case <-ctx.Done():
+			return RawRecord{}, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// EndRawLease releases the raw-record lease held by RawRecord calls so the
+// scope resumes live display frames immediately.
+// TRLC-LINKS: REQ-BRD-015
+func (h HTTPScope) EndRawLease(ctx context.Context) error {
+	_, err := h.do(ctx, http.MethodGet, "/api/frame.bin?lease=raw&end=1", nil)
+	return err
+}
+
+// decodeDSF2Raw parses one DSF2 binary frame reply and extracts channel ch's
+// un-windowed samples onto the 0..255 code scale.
+// TRLC-LINKS: REQ-BRD-015
+func decodeDSF2Raw(b []byte, ch int, afterSeq uint64) (rec RawRecord, unchanged bool, err error) {
+	if len(b) < 8 || string(b[:4]) != "DSF2" {
+		return rec, false, errors.New("raw record: bad frame header")
+	}
+	hlenU := uint64(binary.LittleEndian.Uint32(b[4:8]))
+	startU := (8 + hlenU + 7) &^ 7
+	if hlenU == 0 || startU > uint64(len(b)) {
+		return rec, false, errors.New("raw record: short header")
+	}
+	hlen, start := int(hlenU), int(startU)
+	var hdr struct {
+		Seq       uint64   `json:"seq"`
+		Unchanged bool     `json:"unchanged"`
+		Content   string   `json:"content"`
+		Flags     []string `json:"flags"`
+		SampleS   float64  `json:"sample_s"`
+		AcqDecim  int      `json:"acq_decim"`
+		Traces    []struct {
+			Ch  int `json:"ch"`
+			Fmt struct {
+				Bits    uint8  `json:"bits"`
+				Storage string `json:"storage"`
+				Frac    uint8  `json:"frac"`
+			} `json:"fmt"`
+		} `json:"traces"`
+		Segs []struct {
+			Ch      int    `json:"ch"`
+			Role    string `json:"role"`
+			Storage string `json:"storage"`
+			N       int    `json:"n"`
+			At      int    `json:"at"`
+		} `json:"segs"`
+	}
+	if err := json.Unmarshal(b[8:8+hlen], &hdr); err != nil {
+		return rec, false, fmt.Errorf("raw record: header: %w", err)
+	}
+	if hdr.Unchanged || hdr.Seq == 0 || (afterSeq != 0 && hdr.Seq == afterSeq) {
+		return rec, true, nil
+	}
+	segIdx := -1
+	for i, sg := range hdr.Segs {
+		if sg.Ch != ch {
+			continue
+		}
+		if sg.Role == "raw" {
+			segIdx = i
+			break
+		}
+		if sg.Role == "codes" && segIdx < 0 {
+			segIdx = i
+		}
+	}
+	if segIdx < 0 {
+		return rec, false, fmt.Errorf("raw record: no samples for CH%d", ch+1)
+	}
+	sg := hdr.Segs[segIdx]
+	bits, frac := uint8(8), uint8(0)
+	for _, tr := range hdr.Traces {
+		if tr.Ch == ch {
+			if tr.Fmt.Bits > 0 {
+				bits = tr.Fmt.Bits
+			}
+			frac = tr.Fmt.Frac
+			break
+		}
+	}
+	wordBytes := 1
+	switch sg.Storage {
+	case "u8":
+	case "u16":
+		wordBytes = 2
+	default:
+		return rec, false, fmt.Errorf("raw record: unsupported storage %q", sg.Storage)
+	}
+	if sg.N <= 0 || sg.At < 0 || start+sg.At+sg.N*wordBytes > len(b) {
+		return rec, false, errors.New("raw record: short payload")
+	}
+	shift := uint(frac)
+	if bits > 8 {
+		shift += uint(bits - 8)
+	}
+	if shift > 24 {
+		return rec, false, fmt.Errorf("raw record: invalid code format (bits=%d, frac=%d)", bits, frac)
+	}
+	scale := 1.0 / float64(uint64(1)<<shift)
+	payload := b[start+sg.At : start+sg.At+sg.N*wordBytes]
+	samples := make([]float64, sg.N)
+	if wordBytes == 1 {
+		for i, v := range payload {
+			samples[i] = float64(v) * scale
+		}
+	} else {
+		for i := range sg.N {
+			samples[i] = float64(binary.LittleEndian.Uint16(payload[2*i:])) * scale
+		}
+	}
+	fullRate := hdr.Content == "raw-full-rate" && hdr.SampleS > 0 && hdr.AcqDecim <= 1 && !slices.Contains(hdr.Flags, "envelope")
+	return RawRecord{
+		Seq:      hdr.Seq,
+		Samples:  samples,
+		SampleS:  hdr.SampleS,
+		FullRate: fullRate,
+	}, false, nil
 }

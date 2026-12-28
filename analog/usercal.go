@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/labeth/open-dso-core/fsguard"
@@ -46,7 +47,36 @@ type UserCal struct {
 	// Points are known voltages measured (WithPoint): a step's factor in
 	// Gain is the fit through its points.
 	Points []GainPoint `json:"points,omitempty"`
+	// Response is each channel's measured magnitude response (WithResponse),
+	// at most one entry per channel (1 or 2), used to compensate analog
+	// roll-off on the super-resolution stack.
+	Response []ChannelResponse `json:"response,omitempty"`
 }
+
+// ChannelResponse is a channel's measured magnitude response (front end and
+// probe together) on a uniform frequency grid from 0 Hz in DfHz steps: H[0]
+// is 1 at DC and H[k] is |H(k·DfHz)| relative to the fundamental.
+// TRLC-LINKS: REQ-BRD-015
+type ChannelResponse struct {
+	Ch       int       `json:"ch"` // 1 or 2
+	Probe    float64   `json:"probe"`
+	DfHz     float64   `json:"df_hz"`
+	H        []float64 `json:"h"`
+	F3Hz     float64   `json:"f3_hz"`
+	SourceHz float64   `json:"source_hz"`
+	Comment  string    `json:"comment,omitempty"`
+}
+
+// Bounds on a channel's measured magnitude response (ChannelResponse).
+const (
+	ResponseDfHz      = 4e6  // default frequency step, Hz
+	ResponseMinPoints = 8    // fewest grid points in H
+	ResponseMaxPoints = 64   // most grid points in H
+	ResponseMinH      = 0.01 // lowest linear magnitude believed (-40 dB)
+	ResponseMaxH      = 4.0  // highest linear magnitude believed (+12 dB)
+	ResponseMinDfHz   = 1e6  // narrowest grid step, Hz
+	ResponseMaxDfHz   = 10e6 // widest grid step, Hz
+)
 
 // GainPoint is a known voltage measured on a channel at a V/div step: the
 // volts at the input and what the factory calibration read for them.
@@ -137,6 +167,36 @@ func (u *UserCal) check() error {
 					return fmt.Errorf("user calibration: %s: CH%d at %g V/div is %g, outside %g to %g", t.name, ch+1, v, k, userGainMin, userGainMax)
 				}
 			}
+		}
+	}
+	var seenResp [2]bool
+	for _, r := range u.Response {
+		if r.Ch != 1 && r.Ch != 2 {
+			return fmt.Errorf("user calibration: response: channel %d", r.Ch)
+		}
+		if seenResp[r.Ch-1] {
+			return fmt.Errorf("user calibration: response: more than one entry for CH%d", r.Ch)
+		}
+		seenResp[r.Ch-1] = true
+		if r.Probe != 0 && !ProbeOK(r.Probe) {
+			return fmt.Errorf("user calibration: response: CH%d probe %g is out of range", r.Ch, r.Probe)
+		}
+		if math.IsNaN(r.DfHz) || math.IsInf(r.DfHz, 0) || r.DfHz < ResponseMinDfHz || r.DfHz > ResponseMaxDfHz {
+			return fmt.Errorf("user calibration: response: CH%d df_hz %g is outside %g to %g Hz", r.Ch, r.DfHz, ResponseMinDfHz, ResponseMaxDfHz)
+		}
+		if len(r.H) < ResponseMinPoints || len(r.H) > ResponseMaxPoints {
+			return fmt.Errorf("user calibration: response: CH%d has %d points, outside %d to %d", r.Ch, len(r.H), ResponseMinPoints, ResponseMaxPoints)
+		}
+		for i, v := range r.H {
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < ResponseMinH || v > ResponseMaxH {
+				return fmt.Errorf("user calibration: response: CH%d h[%d] is %g, outside %g to %g", r.Ch, i, v, ResponseMinH, ResponseMaxH)
+			}
+		}
+		if math.IsNaN(r.F3Hz) || math.IsInf(r.F3Hz, 0) || r.F3Hz < 0 {
+			return fmt.Errorf("user calibration: response: CH%d f3_hz %g is invalid", r.Ch, r.F3Hz)
+		}
+		if math.IsNaN(r.SourceHz) || math.IsInf(r.SourceHz, 0) || r.SourceHz < 0 {
+			return fmt.Errorf("user calibration: response: CH%d source_hz %g is invalid", r.Ch, r.SourceHz)
 		}
 	}
 	return nil
@@ -340,6 +400,46 @@ func (u *UserCal) PointsAt(ch int, vdiv float64) []GainPoint {
 	return out
 }
 
+// WithResponse is u (nil: empty) with channel r.Ch's magnitude response set
+// to r, replacing any previous entry for that channel and keeping the other
+// channel's entry.
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) WithResponse(r ChannelResponse) (*UserCal, error) {
+	out := u.clone()
+	r.H = slices.Clone(r.H)
+	replaced := false
+	for i := range out.Response {
+		if out.Response[i].Ch == r.Ch {
+			out.Response[i] = r
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		out.Response = append(out.Response, r)
+		slices.SortFunc(out.Response, func(a, b ChannelResponse) int { return a.Ch - b.Ch })
+	}
+	if err := out.check(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ResponseFor is u's measured magnitude response for channel ch (1 or 2).
+// TRLC-LINKS: REQ-BRD-015
+func (u *UserCal) ResponseFor(ch int) (ChannelResponse, bool) {
+	if u == nil {
+		return ChannelResponse{}, false
+	}
+	for _, r := range u.Response {
+		if r.Ch == ch {
+			r.H = slices.Clone(r.H)
+			return r, true
+		}
+	}
+	return ChannelResponse{}, false
+}
+
 // stepIndex is vdiv's index in steps, inserting it (in order, zero values
 // beside) when absent.
 // TRLC-LINKS: REQ-BRD-015
@@ -382,6 +482,13 @@ func (u *UserCal) clone() *UserCal {
 	}
 	out.Points = append([]GainPoint(nil), u.Points...)
 	out.Gain, out.OffsetScale = u.Gain.clone(), u.OffsetScale.clone()
+	if len(u.Response) > 0 {
+		out.Response = make([]ChannelResponse, len(u.Response))
+		for i, r := range u.Response {
+			r.H = slices.Clone(r.H)
+			out.Response[i] = r
+		}
+	}
 	return out
 }
 

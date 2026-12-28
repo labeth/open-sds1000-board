@@ -1,7 +1,8 @@
 // Package usercal is how a unit's owner calibrates it on top of the factory
 // calibration (analog.UserCal): the zero measured at every V/div step with
 // the inputs shorted to ground (each probe's tip on its ground clip), a channel's gain at its V/div step from a known
-// DC voltage, and the file read, replaced or removed, as /api/usercal
+// DC voltage, a channel's magnitude response from a fast-edged square wave,
+// and the file read, replaced or removed, as /api/usercal
 // routes both scopes' web servers carry. The procedures drive the scope
 // through its own public web API (the settings rows and the record), as a
 // script would, so they take the same paths as everything else.
@@ -26,6 +27,21 @@ import (
 	"github.com/labeth/open-sds1000-board/analog"
 )
 
+// RawRecord is one channel's un-windowed record taken for response
+// calibration: converter codes on the 0..255 scale (25 codes a division,
+// mid-scale 128; fractional bits from Q8.8 precision words kept when
+// present), the sample interval in seconds, whether the record was captured
+// at the converters' full sample rate (not decimated, envelope or
+// peak-detect), and the frame sequence number so the caller can ask for the
+// next distinct capture.
+// TRLC-LINKS: REQ-BRD-015
+type RawRecord struct {
+	Seq      uint64
+	Samples  []float64
+	SampleS  float64
+	FullRate bool
+}
+
 // Scope is the scope as the procedures drive it.
 type Scope interface {
 	// Row is a settings row's text; SetRow sets it by text, SetValue by
@@ -36,6 +52,9 @@ type Scope interface {
 	// Record is a record taken after the call: each channel's codes, volts
 	// a code and offset volts (volts = (code-128)·vpc - off).
 	Record(ctx context.Context) (codes [2][]uint8, vpc, off [2]float64, err error)
+	// RawRecord is one un-windowed record of channel ch (0: CH1, 1: CH2)
+	// taken after afterSeq (0: any available capture).
+	RawRecord(ctx context.Context, ch int, afterSeq uint64) (RawRecord, error)
 }
 
 // Front is the front end whose calibration the procedures read.
@@ -53,10 +72,12 @@ var Steps = []float64{.002, .005, .01, .02, .05, .1, .2, .5, 1, 2, 5, 10}
 var Settle = 1500 * time.Millisecond
 
 // The rows a procedure changes, restored after it in this order: a probe
-// factor scales the V/div and the offset, and a V/div bounds the offset.
+// factor scales the V/div and the offset, a V/div bounds the offset, and
+// trigger type precedes trigger source/slope.
 var touched = []string{
 	"ch1.on", "ch2.on", "ch1.probe", "ch2.probe", "ch1.vdiv", "ch2.vdiv",
-	"ch1.offset", "ch2.offset", "ch1.coupling", "ch2.coupling", "trig.mode", "acq.mode",
+	"ch1.offset", "ch2.offset", "ch1.coupling", "ch2.coupling",
+	"time.tdiv", "trig.type", "trig.edge", "trig.mode", "acq.mode",
 }
 
 // recordMean is each channel's mean volts in one record, and its codes'
@@ -645,7 +666,9 @@ type Route struct {
 // /api/usercal/progress follows it), POST
 // /api/usercal/point?ch=1&volts=1.532&comment=AA+cell to add gain points
 // from a known voltage (ch=both: the same source on both inputs) at every
-// step it fits.
+// step it fits, and POST /api/usercal/response?ch=1&comment=10x+probe to
+// measure a channel's magnitude response from a fast-edged square wave
+// (0.5 to 5 MHz, about 50 % duty).
 // TRLC-LINKS: REQ-BRD-015
 func (s *Service) Routes() []Route {
 	return []Route{
@@ -655,8 +678,10 @@ func (s *Service) Routes() []Route {
 		{"DELETE /api/usercal", s.del},
 		{"POST /api/usercal/zero", s.zero},
 		{"POST /api/usercal/point", s.point},
+		{"POST /api/usercal/response", s.response},
 		{"GET /api/usercal/zero", postOnly},
 		{"GET /api/usercal/point", postOnly},
+		{"GET /api/usercal/response", postOnly},
 	}
 }
 

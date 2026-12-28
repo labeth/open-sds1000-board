@@ -79,6 +79,17 @@ func TestUserCalRefusesFaults(t *testing.T) {
 		`{"gain":{"vdiv_v":[1],"c1":[1]}}`,
 		`{"zero":{"vdiv_v":[0.01],"c1_v":[5],"c2_v":[0]}}`,
 		`{"zero":{"vdiv_v":[1,2],"c1_v":[0],"c2_v":[0]}}`,
+		`{"response":[{"ch":0,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":3,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1]},{"ch":1,"probe":1,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,0.005,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,4.5,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":5e5,"h":[1,1,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":12e6,"h":[1,1,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":0.5,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1],"f3_hz":-1}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1],"source_hz":-1}]}`,
 		`not json`,
 	} {
 		if _, err := ParseUserCal([]byte(bad)); err == nil {
@@ -86,8 +97,15 @@ func TestUserCalRefusesFaults(t *testing.T) {
 		}
 	}
 	good := `{"comment":"bench","zero":{"vdiv_v":[1],"c1_v":[0.02],"c2_v":[-0.01]},"gain":{"vdiv_v":[0.5],"c1":[1.01],"c2":[0.99]}}`
-	if _, err := ParseUserCal([]byte(good)); err != nil {
+	u, err := ParseUserCal([]byte(good))
+	if err != nil {
 		t.Errorf("a good file refused: %v", err)
+	}
+	if u != nil && len(u.Response) != 0 {
+		t.Errorf("older file without response got %+v", u.Response)
+	}
+	if raw, err := json.Marshal(u); err != nil || strings.Contains(string(raw), `"response"`) {
+		t.Errorf("older file without response changed on marshal: %v %s", err, raw)
 	}
 }
 
@@ -254,5 +272,118 @@ func TestARemovedCalibrationIsSynced(t *testing.T) {
 	}
 	if err := SaveUserCal(path, nil); err != nil || synced != dir {
 		t.Errorf("removed: %v, synced %q", err, synced)
+	}
+}
+
+// A channel's magnitude response survives saving and loading, replaces an
+// older entry for its own channel while keeping the other channel's, stays
+// intact across WithoutZeros and cloning, and refuses faulty values including
+// lengths beyond 8..64 and non-finite numbers.
+// TRLC-LINKS: REQ-BRD-015
+func TestUserCalResponse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), UserCalFile("cml"))
+	r1 := ChannelResponse{
+		Ch:       1,
+		Probe:    10,
+		DfHz:     ResponseDfHz,
+		H:        []float64{1, 1.01, 1.05, 1.15, 1.3, 1.5, 1.1, 0.72, 0.5, 0.48},
+		F3Hz:     28.6e6,
+		SourceHz: 1e6,
+		Comment:  "10x ground lead",
+	}
+	r2 := ChannelResponse{
+		Ch:       2,
+		Probe:    1,
+		DfHz:     ResponseDfHz,
+		H:        []float64{1, 0.99, 0.97, 0.94, 0.9, 0.85, 0.78, 0.7},
+		F3Hz:     27.7e6,
+		SourceHz: 2.5e6,
+	}
+	u, err := (*UserCal)(nil).WithResponse(r2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err = u.WithResponse(r1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mutating the caller's slice must not mutate u.
+	r1.H[1] = 3.9
+	if got, ok := u.ResponseFor(1); !ok || got.H[1] != 1.01 || got.Probe != 10 || got.Comment != "10x ground lead" {
+		t.Fatalf("ResponseFor(1) = %+v, %v", got, ok)
+	}
+	if len(u.Response) != 2 || u.Response[0].Ch != 1 || u.Response[1].Ch != 2 {
+		t.Fatalf("responses not sorted by channel: %+v", u.Response)
+	}
+	// Replacing CH1 keeps CH2.
+	r1New := ChannelResponse{
+		Ch: 1, Probe: 10, DfHz: ResponseDfHz,
+		H: []float64{1, 1, 0.99, 0.95, 0.9, 0.82, 0.74, 0.65}, F3Hz: 25.5e6, SourceHz: 2e6,
+	}
+	u, err = u.WithResponse(r1New)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveUserCal(path, u); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadUserCal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Response) != 2 {
+		t.Fatalf("loaded %d responses, want 2", len(got.Response))
+	}
+	g1, ok1 := got.ResponseFor(1)
+	g2, ok2 := got.ResponseFor(2)
+	if !ok1 || !ok2 || g1.SourceHz != 2e6 || len(g1.H) != 8 || g2.Probe != 1 || g2.Comment != "" {
+		t.Errorf("loaded responses: %+v, %+v", g1, g2)
+	}
+	if w := got.WithoutZeros(); len(w.Response) != 2 {
+		t.Errorf("WithoutZeros dropped responses: %+v", w.Response)
+	}
+
+	// Verify exact JSON field names and omitempty on comment.
+	raw, err := json.Marshal(g2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"ch", "probe", "df_hz", "h", "f3_hz", "source_hz"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("JSON missing key %q: %s", k, raw)
+		}
+	}
+	if _, ok := m["comment"]; ok {
+		t.Errorf("empty comment not omitted: %s", raw)
+	}
+
+	// Boundary lengths: 64 accepted, 65 refused; non-finite values refused.
+	h64 := make([]float64, ResponseMaxPoints)
+	for i := range h64 {
+		h64[i] = 1
+	}
+	if _, err := (*UserCal)(nil).WithResponse(ChannelResponse{Ch: 1, Probe: 1, DfHz: ResponseMinDfHz, H: h64}); err != nil {
+		t.Errorf("64 points at 1 MHz step refused: %v", err)
+	}
+	if _, err := (*UserCal)(nil).WithResponse(ChannelResponse{Ch: 1, Probe: 1, DfHz: ResponseMaxDfHz, H: h64[:ResponseMinPoints]}); err != nil {
+		t.Errorf("8 points at 10 MHz step refused: %v", err)
+	}
+	h65 := append(append([]float64(nil), h64...), 1)
+	for _, bad := range []ChannelResponse{
+		{Ch: 1, Probe: 1, DfHz: ResponseDfHz, H: h65},
+		{Ch: 1, Probe: 1, DfHz: ResponseDfHz, H: []float64{1, math.NaN(), 1, 1, 1, 1, 1, 1}},
+		{Ch: 1, Probe: 1, DfHz: ResponseDfHz, H: []float64{1, math.Inf(1), 1, 1, 1, 1, 1, 1}},
+		{Ch: 1, Probe: 1, DfHz: math.NaN(), H: h64[:8]},
+		{Ch: 1, Probe: 1, DfHz: ResponseDfHz, H: h64[:8], F3Hz: math.Inf(1)},
+		{Ch: 1, Probe: 1, DfHz: ResponseDfHz, H: h64[:8], SourceHz: math.NaN()},
+		{Ch: 1, Probe: math.Inf(1), DfHz: ResponseDfHz, H: h64[:8]},
+	} {
+		if _, err := (*UserCal)(nil).WithResponse(bad); err == nil {
+			t.Errorf("faulty response accepted: %+v", bad)
+		}
 	}
 }

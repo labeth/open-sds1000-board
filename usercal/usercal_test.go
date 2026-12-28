@@ -29,6 +29,7 @@ type fakeScope struct {
 	quiet   bool                               // no noise: an open input sits on one code
 	slope   [2]float64                         // the true offset slope over the built-in (0: 1)
 	zeroAt  func(ch int, vdiv float64) float64 // nil: zero
+	rawFn   func(ch int, afterSeq uint64) (RawRecord, error)
 	sets    int
 	dac     bool // the offset DAC's steps
 }
@@ -94,6 +95,13 @@ func (s *fakeScope) Record(context.Context) (codes [2][]uint8, vpc, off [2]float
 		codes[ch] = x
 	}
 	return codes, vpc, off, nil
+}
+
+func (s *fakeScope) RawRecord(_ context.Context, ch int, afterSeq uint64) (RawRecord, error) {
+	if s.rawFn != nil {
+		return s.rawFn(ch, afterSeq)
+	}
+	return RawRecord{}, fmt.Errorf("no raw record configured for CH%d", ch+1)
 }
 
 // fakeFront is the user calibration over the built-in trim base.
@@ -467,7 +475,7 @@ func TestJobsAnswerAGet(t *testing.T) {
 	for _, r := range (&Service{}).Routes() {
 		mux.HandleFunc(r.Pattern, r.Handler)
 	}
-	for _, path := range []string{"/api/usercal/zero", "/api/usercal/point"} {
+	for _, path := range []string{"/api/usercal/zero", "/api/usercal/point", "/api/usercal/response"} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodPost || !strings.Contains(rec.Body.String(), "POST") {
