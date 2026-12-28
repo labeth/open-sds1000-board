@@ -55,7 +55,8 @@ type UserCal struct {
 
 // ChannelResponse is a channel's measured magnitude response (front end and
 // probe together) on a uniform frequency grid from 0 Hz in DfHz steps: H[0]
-// is 1 at DC and H[k] is |H(k·DfHz)| relative to the fundamental.
+// is 1 (the level at the fundamental) and H[k] is |H(k·DfHz)| relative to the
+// fundamental.
 // TRLC-LINKS: REQ-BRD-015
 type ChannelResponse struct {
 	Ch       int       `json:"ch"` // 1 or 2
@@ -76,6 +77,9 @@ const (
 	ResponseMaxH      = 4.0  // highest linear magnitude believed (+12 dB)
 	ResponseMinDfHz   = 1e6  // narrowest grid step, Hz
 	ResponseMaxDfHz   = 10e6 // widest grid step, Hz
+
+	responseH0Tol       = 1e-3 // allowed distance of H[0] from 1
+	responseMaxSourceHz = 1e8  // highest believed calibration square fundamental, Hz
 )
 
 // GainPoint is a known voltage measured on a channel at a V/div step: the
@@ -192,10 +196,14 @@ func (u *UserCal) check() error {
 				return fmt.Errorf("user calibration: response: CH%d h[%d] is %g, outside %g to %g", r.Ch, i, v, ResponseMinH, ResponseMaxH)
 			}
 		}
-		if math.IsNaN(r.F3Hz) || math.IsInf(r.F3Hz, 0) || r.F3Hz < 0 {
+		if math.Abs(r.H[0]-1) > responseH0Tol {
+			return fmt.Errorf("user calibration: response: CH%d h[0] is %g, want 1", r.Ch, r.H[0])
+		}
+		maxF3 := float64(len(r.H)-1) * r.DfHz
+		if math.IsNaN(r.F3Hz) || math.IsInf(r.F3Hz, 0) || r.F3Hz < 0 || r.F3Hz > maxF3*(1+1e-9) {
 			return fmt.Errorf("user calibration: response: CH%d f3_hz %g is invalid", r.Ch, r.F3Hz)
 		}
-		if math.IsNaN(r.SourceHz) || math.IsInf(r.SourceHz, 0) || r.SourceHz < 0 {
+		if math.IsNaN(r.SourceHz) || math.IsInf(r.SourceHz, 0) || r.SourceHz < 0 || r.SourceHz > responseMaxSourceHz {
 			return fmt.Errorf("user calibration: response: CH%d source_hz %g is invalid", r.Ch, r.SourceHz)
 		}
 	}

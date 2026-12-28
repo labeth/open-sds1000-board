@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,8 +29,13 @@ import (
 // vppCodes centered at center, passed through magnitude response resp(f), with
 // independent Gaussian noise noiseStd and optional rail clipping to [0, 255].
 func synthSquareRecords(count, n int, sampleS, f0, duty, vppCodes, center, noiseStd float64, clip bool, resp func(float64) float64) []RawRecord {
+	return synthSquareRecordsMax(count, n, sampleS, f0, duty, vppCodes, center, noiseStd, 0.98*(0.5/sampleS), clip, resp)
+}
+
+// synthSquareRecordsMax is synthSquareRecords including all harmonics below
+// maxFreq Hz (allowing above-Nyquist harmonics to alias realistically).
+func synthSquareRecordsMax(count, n int, sampleS, f0, duty, vppCodes, center, noiseStd, maxFreq float64, clip bool, resp func(float64) float64) []RawRecord {
 	rng := rand.New(rand.NewPCG(42, 1337))
-	nyquist := 0.5 / sampleS
 	type harm struct {
 		w   float64
 		amp float64
@@ -38,7 +44,7 @@ func synthSquareRecords(count, n int, sampleS, f0, duty, vppCodes, center, noise
 	var harms []harm
 	for m := 1; ; m++ {
 		f := float64(m) * f0
-		if f >= nyquist*0.98 {
+		if f >= maxFreq {
 			break
 		}
 		// Fourier coefficient of a unit-height [0,1] pulse of duty d:
@@ -120,7 +126,7 @@ func TestFitResponseTwoPoleLowPass(t *testing.T) {
 		return 1.0 / (1.0 + u*u)
 	}
 	recs := synthSquareRecords(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, false, resp)
-	got, err := FitResponse(recs, analog.ResponseDfHz)
+	got, err := FitResponse(t.Context(), recs, analog.ResponseDfHz)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +208,7 @@ func TestFitResponsePeakedAndDipped(t *testing.T) {
 	}
 
 	recs := synthSquareRecords(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, false, normResp)
-	got, err := FitResponse(recs, analog.ResponseDfHz)
+	got, err := FitResponse(t.Context(), recs, analog.ResponseDfHz)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +256,7 @@ func TestFitResponseFiveMHzFallbackWindow(t *testing.T) {
 		return 1.0 / (1.0 + u*u)
 	}
 	recs := synthSquareRecords(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, false, resp)
-	got, err := FitResponse(recs, analog.ResponseDfHz)
+	got, err := FitResponse(t.Context(), recs, analog.ResponseDfHz)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,14 +276,14 @@ func TestFitResponseFiveMHzFallbackWindow(t *testing.T) {
 }
 
 // Records captured at 250 MS/s (DL+ full rate at 5 us/div, 13,012 samples)
-// also recover the response within 0.5 dB up to near the 125 MHz Nyquist limit.
+// recover the response within 0.5 dB up to 0.8 * Nyquist (100 MHz).
 // TRLC-LINKS: REQ-BRD-015
 func TestFitResponse250MSps(t *testing.T) {
 	const (
 		sampleS  = 4e-9 // 250 MS/s
 		n        = 13012
-		count    = 30
-		f0       = 1.0e6
+		count    = 24
+		f0       = 1.037e6
 		fc       = 70e6
 		vpp      = 150.0
 		noiseStd = 0.6
@@ -286,13 +292,13 @@ func TestFitResponse250MSps(t *testing.T) {
 		u := f / fc
 		return 1.0 / (1.0 + u*u)
 	}
-	recs := synthSquareRecords(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, false, resp)
-	got, err := FitResponse(recs, analog.ResponseDfHz)
+	recs := synthSquareRecordsMax(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, 5*0.5/sampleS, false, resp)
+	got, err := FitResponse(t.Context(), recs, analog.ResponseDfHz)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.H) < 25 || len(got.H) > 32 {
-		t.Fatalf("got %d points at 250 MS/s, expected 25..32", len(got.H))
+	if len(got.H) < 25 || len(got.H) > 26 {
+		t.Fatalf("got %d points at 250 MS/s, expected 25..26 (up to 0.8 * Nyquist)", len(got.H))
 	}
 	for i, h := range got.H {
 		f := float64(i) * got.DfHz
@@ -403,7 +409,7 @@ func TestFitResponseRefusals(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := FitResponse(tc.recs, analog.ResponseDfHz); err == nil {
+			if got, err := FitResponse(t.Context(), tc.recs, analog.ResponseDfHz); err == nil {
 				t.Fatalf("accepted %s: %+v", tc.name, got)
 			} else if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error %q does not contain %q", err.Error(), tc.want)
@@ -420,7 +426,7 @@ func TestFitResponseRefusals(t *testing.T) {
 func TestResponseRoute(t *testing.T) {
 	origRecs, origSettle, origWait := ResponseRecords, ResponseSettle, ResponseFullRateWait
 	defer func() { ResponseRecords, ResponseSettle, ResponseFullRateWait = origRecs, origSettle, origWait }()
-	ResponseRecords, ResponseSettle, ResponseFullRateWait = 16, 0, 40*time.Millisecond
+	ResponseRecords, ResponseSettle, ResponseFullRateWait = 16, 0, 100*time.Millisecond
 
 	resp := func(f float64) float64 {
 		u := f / 90e6
@@ -675,7 +681,7 @@ func TestFitResponseSparseHarmonics(t *testing.T) {
 		return 1.0 / (1.0 + u*u)
 	}
 	recs := synthSquareRecords(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, false, resp)
-	got, err := FitResponse(recs, analog.ResponseDfHz)
+	got, err := FitResponse(t.Context(), recs, analog.ResponseDfHz)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -712,7 +718,7 @@ func TestFitResponseSparseHarmonics(t *testing.T) {
 		return resp(f)
 	}
 	recsBL := synthSquareRecords(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, false, bandLimited)
-	gotBL, err := FitResponse(recsBL, analog.ResponseDfHz)
+	gotBL, err := FitResponse(t.Context(), recsBL, analog.ResponseDfHz)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,7 +734,7 @@ func TestFitResponseSparseHarmonics(t *testing.T) {
 func TestMeasureResponseStaleAndMidRunDiscards(t *testing.T) {
 	origRecs, origSettle, origWait := ResponseRecords, ResponseSettle, ResponseFullRateWait
 	defer func() { ResponseRecords, ResponseSettle, ResponseFullRateWait = origRecs, origSettle, origWait }()
-	ResponseRecords, ResponseSettle, ResponseFullRateWait = 16, 0, 40*time.Millisecond
+	ResponseRecords, ResponseSettle, ResponseFullRateWait = 16, 0, 100*time.Millisecond
 
 	resp := func(f float64) float64 {
 		u := f / 90e6
@@ -814,8 +820,9 @@ func TestMeasureResponseStaleAndMidRunDiscards(t *testing.T) {
 		var call, goodIdx int
 		s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
 			call++
-			// Call 1 is warm-up full-rate; calls 2..12 are 11 non-full-rate records.
-			if call >= 2 && call <= 12 {
+			// Calls 1..2 are the two matching warm-up full-rate frames;
+			// calls 3..13 are 11 non-full-rate records during collection.
+			if call >= 3 && call <= 13 {
 				return RawRecord{Seq: afterSeq + 1, Samples: make([]float64, 4096), SampleS: 16e-9, FullRate: false}, nil
 			}
 			rec := synth[goodIdx%len(synth)]
@@ -827,8 +834,8 @@ func TestMeasureResponseStaleAndMidRunDiscards(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "full sample rate") {
 			t.Fatalf("11 discards: err = %v, want refusal mentioning full sample rate", err)
 		}
-		if call != 12 {
-			t.Errorf("stopped on call %d, want 12 (1 warm + 11 discards)", call)
+		if call != 13 {
+			t.Errorf("stopped on call %d, want 13 (2 warm + 11 discards)", call)
 		}
 		if s.rows["ch2.on"] != "On" || s.rows["time.tdiv"] != "500us" {
 			t.Errorf("settings not restored after refusal: %v", s.rows)
@@ -1024,5 +1031,598 @@ func TestResponseClosedRequest(t *testing.T) {
 	rowMu.Unlock()
 	if fe.UserCal() != nil {
 		t.Errorf("calibration modified on cancelled run: %+v", fe.UserCal())
+	}
+}
+
+// Above-Nyquist harmonics on a 200 or 250 MS/s scope alias into the baseband:
+// harmonic evaluation and the stored table stop at 0.8 * Nyquist, harmonics
+// hit by an aliased odd harmonic are skipped instead of biasing |H| upward,
+// and taking the smaller of the (m-0.5) and (m+0.5) noise bins prevents an
+// alias on one noise bin from wiping out the upper band.
+// TRLC-LINKS: REQ-BRD-015
+func TestFitResponseAliasing(t *testing.T) {
+	// 100 MHz 2-pole front end: |H(f)| = 1 / (1 + (f/fc)^2) hits -3 dB at 100 MHz.
+	fc := 100e6 / math.Sqrt(math.Sqrt2-1) // ~155.38 MHz
+	resp := func(f float64) float64 {
+		u := f / fc
+		return 1.0 / (1.0 + u*u)
+	}
+
+	t.Run("200 MS/s 1 MHz commensurate alias does not bias response", func(t *testing.T) {
+		const (
+			sampleS  = 5e-9 // 200 MS/s, Nyquist 100 MHz
+			n        = 10512
+			count    = 24
+			f0       = 1.0e6
+			vpp      = 150.0
+			noiseStd = 0.6
+		)
+		recs := synthSquareRecordsMax(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, 5*0.5/sampleS, false, resp)
+		got, err := FitResponse(t.Context(), recs, analog.ResponseDfHz)
+		if err != nil {
+			t.Fatal(err)
+		}
+		topHz := float64(len(got.H)-1) * got.DfHz
+		if topHz > 0.8*(0.5/sampleS)+1e-6 {
+			t.Errorf("table top %.1f MHz exceeds 0.8 * Nyquist (80 MHz)", topHz/1e6)
+		}
+		for i, h := range got.H {
+			f := float64(i) * got.DfHz
+			want := resp(f) / resp(f0)
+			if i == 0 {
+				want = 1
+			}
+			if errDB := math.Abs(20 * math.Log10(h/want)); errDB > 0.5 {
+				t.Errorf("at %.0f MHz: got %.4f, want %.4f (%.2f dB > 0.5 dB)", f/1e6, h, want, errDB)
+			}
+		}
+	})
+
+	t.Run("200 MS/s alias on upper noise bin keeps full 0.8 Nyquist band", func(t *testing.T) {
+		const (
+			sampleS  = 5e-9 // 200 MS/s, Nyquist 100 MHz
+			n        = 10512
+			count    = 24
+			vpp      = 150.0
+			noiseStd = 0.6
+		)
+		f0 := (1 / sampleS) / 200.5 // ~0.9975 MHz: odd aliases land on (m+0.5)*f0
+		recs := synthSquareRecordsMax(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, 5*0.5/sampleS, false, resp)
+		got, err := FitResponse(t.Context(), recs, analog.ResponseDfHz)
+		if err != nil {
+			t.Fatal(err)
+		}
+		topHz := float64(len(got.H)-1) * got.DfHz
+		if topHz < 76e6 || topHz > 80e6 {
+			t.Errorf("table top = %.1f MHz (%d points), want 76..80 MHz", topHz/1e6, len(got.H))
+		}
+		for i, h := range got.H {
+			f := float64(i) * got.DfHz
+			want := resp(f) / resp(f0)
+			if i == 0 {
+				want = 1
+			}
+			if errDB := math.Abs(20 * math.Log10(h/want)); errDB > 0.5 {
+				t.Errorf("at %.0f MHz: got %.4f, want %.4f (%.2f dB > 0.5 dB)", f/1e6, h, want, errDB)
+			}
+		}
+	})
+
+	t.Run("250 MS/s table caps at 0.8 Nyquist", func(t *testing.T) {
+		const (
+			sampleS  = 4e-9 // 250 MS/s, Nyquist 125 MHz, 0.8*Nyq = 100 MHz
+			n        = 13012
+			count    = 24
+			f0       = 1.037e6
+			vpp      = 150.0
+			noiseStd = 0.6
+		)
+		recs := synthSquareRecordsMax(count, n, sampleS, f0, 0.5, vpp, 128, noiseStd, 5*0.5/sampleS, false, resp)
+		got, err := FitResponse(t.Context(), recs, analog.ResponseDfHz)
+		if err != nil {
+			t.Fatal(err)
+		}
+		topHz := float64(len(got.H)-1) * got.DfHz
+		if topHz < 96e6 || topHz > 100e6 {
+			t.Errorf("table top = %.1f MHz, want 96..100 MHz", topHz/1e6)
+		}
+		for i, h := range got.H {
+			f := float64(i) * got.DfHz
+			want := resp(f) / resp(f0)
+			if i == 0 {
+				want = 1
+			}
+			if errDB := math.Abs(20 * math.Log10(h/want)); errDB > 0.5 {
+				t.Errorf("at %.0f MHz: got %.4f, want %.4f (%.2f dB > 0.5 dB)", f/1e6, h, want, errDB)
+			}
+		}
+	})
+}
+
+// MeasureResponse disables the measured channel's 20 MHz hardware bandwidth
+// limit during capture and restores both channels' BWL state afterwards (while
+// tolerating scopes that lack BWL rows).
+// TRLC-LINKS: REQ-BRD-015
+func TestMeasureResponseBWL(t *testing.T) {
+	origRecs, origSettle, origWait := ResponseRecords, ResponseSettle, ResponseFullRateWait
+	defer func() { ResponseRecords, ResponseSettle, ResponseFullRateWait = origRecs, origSettle, origWait }()
+	ResponseRecords, ResponseSettle, ResponseFullRateWait = 12, 0, 80*time.Millisecond
+
+	fullResp := func(f float64) float64 {
+		u := f / 90e6
+		return 1.0 / (1.0 + u*u)
+	}
+	bwlResp := func(f float64) float64 {
+		u := f / 20e6
+		return fullResp(f) / math.Sqrt(1.0+u*u)
+	}
+	fullRecs := synthSquareRecords(ResponseRecords+4, 16384, 1e-9, 1e6, 0.5, 150, 128, 0.5, false, fullResp)
+	bwlRecs := synthSquareRecords(ResponseRecords+4, 16384, 1e-9, 1e6, 0.5, 150, 128, 0.5, false, bwlResp)
+
+	s := newFake()
+	s.rows["ch1.on"], s.rows["ch2.on"] = "On", "On"
+	s.rows["ch1.bwl"], s.rows["ch2.bwl"] = "On", "On"
+	var idx int
+	var sawBWLOff bool
+	s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
+		src := bwlRecs
+		if s.rows["ch1.bwl"] == "Off" {
+			sawBWLOff = true
+			src = fullRecs
+		}
+		rec := src[idx%len(src)]
+		idx++
+		rec.Seq = afterSeq + 1
+		return rec, nil
+	}
+	_, res, err := MeasureResponse(t.Context(), s, nil, 1, "", nil)
+	if err != nil {
+		t.Fatalf("MeasureResponse with BWL on: %v", err)
+	}
+	if !sawBWLOff {
+		t.Error("ch1.bwl was not turned Off during capture")
+	}
+	if res.F3Hz < 45e6 {
+		t.Errorf("measured F3Hz = %.1f MHz, looks like 20 MHz BWL stayed engaged", res.F3Hz/1e6)
+	}
+	if s.rows["ch1.bwl"] != "On" || s.rows["ch2.bwl"] != "On" {
+		t.Errorf("BWL not restored: ch1=%q ch2=%q", s.rows["ch1.bwl"], s.rows["ch2.bwl"])
+	}
+
+	// On refusal/error, BWL is still restored.
+	s.rawFn = func(_ int, _ uint64) (RawRecord, error) {
+		return RawRecord{}, errors.New("capture failed")
+	}
+	if _, _, err := MeasureResponse(t.Context(), s, nil, 1, "", nil); err == nil {
+		t.Error("expected capture error")
+	}
+	if s.rows["ch1.bwl"] != "On" || s.rows["ch2.bwl"] != "On" {
+		t.Errorf("BWL not restored after error: ch1=%q ch2=%q", s.rows["ch1.bwl"], s.rows["ch2.bwl"])
+	}
+
+	// Scope without BWL rows ignores missing-row errors and still succeeds.
+	delete(s.rows, "ch1.bwl")
+	delete(s.rows, "ch2.bwl")
+	s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
+		rec := fullRecs[idx%len(fullRecs)]
+		idx++
+		rec.Seq = afterSeq + 1
+		return rec, nil
+	}
+	if _, _, err := MeasureResponse(t.Context(), s, nil, 1, "", nil); err != nil {
+		t.Errorf("MeasureResponse without BWL rows failed: %v", err)
+	}
+}
+
+// MeasureResponse starts a stopped (or Single-armed) scope for the capture and
+// restores its run state afterwards, on both success and failure.
+// TRLC-LINKS: REQ-BRD-015
+func TestMeasureResponseStoppedScope(t *testing.T) {
+	origRecs, origSettle, origWait := ResponseRecords, ResponseSettle, ResponseFullRateWait
+	defer func() { ResponseRecords, ResponseSettle, ResponseFullRateWait = origRecs, origSettle, origWait }()
+	ResponseRecords, ResponseSettle, ResponseFullRateWait = 12, 0, 80*time.Millisecond
+
+	resp := func(f float64) float64 {
+		u := f / 90e6
+		return 1.0 / (1.0 + u*u)
+	}
+	synth := synthSquareRecords(ResponseRecords+4, 16384, 1e-9, 1e6, 0.5, 150, 128, 0.5, false, resp)
+
+	for _, startState := range []string{"Stop", "Single"} {
+		t.Run(startState, func(t *testing.T) {
+			s := newFake()
+			s.rows["ch1.on"], s.rows["ch2.on"] = "On", "On"
+			s.rows["acq.run"] = startState
+			var idx int
+			s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
+				if s.rows["acq.run"] != "Run" {
+					return RawRecord{}, errors.New("raw record: no new frame came in time")
+				}
+				rec := synth[idx%len(synth)]
+				idx++
+				rec.Seq = afterSeq + 1
+				return rec, nil
+			}
+			_, res, err := MeasureResponse(t.Context(), s, nil, 1, "", nil)
+			if err != nil {
+				t.Fatalf("MeasureResponse from %s: %v", startState, err)
+			}
+			if len(res.H) < 25 {
+				t.Errorf("got %d points, want >= 25", len(res.H))
+			}
+			if s.rows["acq.run"] != startState {
+				t.Errorf("acq.run = %q after restore, want %q", s.rows["acq.run"], startState)
+			}
+			// On failure, acq.run is still restored.
+			s.rawFn = func(_ int, _ uint64) (RawRecord, error) {
+				return RawRecord{}, errors.New("capture failed")
+			}
+			if _, _, err := MeasureResponse(t.Context(), s, nil, 1, "", nil); err == nil {
+				t.Error("expected capture error")
+			}
+			if s.rows["acq.run"] != startState {
+				t.Errorf("acq.run = %q after error restore, want %q", s.rows["acq.run"], startState)
+			}
+		})
+	}
+}
+
+// localWeightedMean must not average one-sided harmonic windows across a notch
+// or at the top end of the kept comb.
+// TRLC-LINKS: REQ-BRD-015
+func TestResampleCombNoOneSidedBias(t *testing.T) {
+	t.Run("notch falls through to linear interpolation", func(t *testing.T) {
+		var kept []keptHarmonic
+		for m := 1; m <= 191; m += 2 {
+			f := float64(m) * 0.5e6
+			// Drop harmonics 80.5..85.5 MHz to simulate a notch below SNR 4.
+			if f >= 80e6 && f <= 86e6 {
+				continue
+			}
+			h := 0.90
+			if f > 86e6 {
+				h = 0.50
+			}
+			if m == 1 {
+				h = 1.0
+			}
+			kept = append(kept, keptHarmonic{freq: f, h: h, weight: 20})
+		}
+		got, err := resampleComb(kept, 4e6, 0.5e6, respMaxGridHz)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// At 80 MHz (index 20), [77, 83] holds 77.5, 78.5, 79.5 (all < 80 MHz).
+		// Linear interpolation between 79.5 (0.90) and 86.5 (0.50) gives 0.8714.
+		want := 0.90 + (0.5/7.0)*(0.50-0.90)
+		if math.Abs(got[20]-want) > 1e-4 {
+			t.Errorf("H(80 MHz) = %.5f, want interpolated %.5f (one-sided mean would give 0.90)", got[20], want)
+		}
+	})
+
+	t.Run("table end exact harmonic is not biased high by lower neighbours", func(t *testing.T) {
+		var kept []keptHarmonic
+		for m := 1; m <= 191; m += 2 {
+			f := float64(m) * (96e6 / 191.0) // ends at exact 96.0 MHz
+			h := 1.0 - 0.5*(f/96e6)          // linear rolloff: 1.0 at 0 -> 0.5 at 96 MHz
+			if m == 1 {
+				h = 1.0
+			}
+			kept = append(kept, keptHarmonic{freq: f, h: h, weight: 20})
+		}
+		got, err := resampleComb(kept, 4e6, 96e6/191.0, respMaxGridHz)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 25 { // 0..96 MHz
+			t.Fatalf("got %d points, want 25 (0..96 MHz)", len(got))
+		}
+		if math.Abs(got[24]-0.5) > 1e-4 {
+			t.Errorf("H(96 MHz) = %.5f, want exact 0.5000 (one-sided mean biases high)", got[24])
+		}
+	})
+}
+
+// Sparse combs above 3 MHz must bridge one missing odd harmonic even when
+// (m+2)*f0 - (m-2)*f0 overshoots 4*f0 by IEEE-754 rounding.
+// TRLC-LINKS: REQ-BRD-015
+func TestResampleCombULPBridge(t *testing.T) {
+	f0 := 4e6 + math.Pi*1000 // (9*f0 - 5*f0) > 4*f0 in float64
+	if 9*f0-5*f0 <= 4*f0 {
+		t.Fatalf("test prerequisite failed: 9*f0-5*f0 (%g) <= 4*f0 (%g)", 9*f0-5*f0, 4*f0)
+	}
+	var kept []keptHarmonic
+	for m := 1; m <= 25; m += 2 {
+		if m == 7 { // drop one odd harmonic where (9*f0 - 5*f0) overshoots 4*f0
+			continue
+		}
+		kept = append(kept, keptHarmonic{freq: float64(m) * f0, h: 1.0 / (1 + math.Pow(float64(m)*f0/100e6, 2)), weight: 20})
+	}
+	got, err := resampleComb(kept, 4e6, f0, respMaxGridHz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 25 * f0 ≈ 100.08 MHz -> table must reach 100 MHz (26 points), not stop at 20 MHz.
+	if len(got) < 25 {
+		t.Fatalf("truncated to %d points (%.0f MHz) on one missing harmonic", len(got), float64(len(got)-1)*4)
+	}
+}
+
+// Stale transitional full-rate frames (wrong sample rate or short record length
+// draining from pre-change settings) are discarded instead of aborting capture
+// or shrinking span.
+// TRLC-LINKS: REQ-BRD-015
+func TestMeasureResponseRateSwitchAndShortLeading(t *testing.T) {
+	origRecs, origSettle, origWait := ResponseRecords, ResponseSettle, ResponseFullRateWait
+	defer func() { ResponseRecords, ResponseSettle, ResponseFullRateWait = origRecs, origSettle, origWait }()
+	ResponseRecords, ResponseSettle, ResponseFullRateWait = 12, 0, 80*time.Millisecond
+
+	resp := func(f float64) float64 {
+		u := f / 90e6
+		return 1.0 / (1.0 + u*u)
+	}
+	goodRecs := synthSquareRecords(ResponseRecords+4, 16384, 1e-9, 1e6, 0.5, 150, 128, 0.5, false, resp)
+	stale2Ch := synthSquareRecords(4, 2048, 2e-9, 1e6, 0.5, 150, 128, 0.5, false, resp)
+	staleShort := synthSquareRecords(4, 2048, 1e-9, 1e6, 0.5, 150, 128, 0.5, false, resp)
+
+	t.Run("stale 2-channel 500 MS/s frames before 1 GS/s commits", func(t *testing.T) {
+		s := newFake()
+		s.rows["ch1.on"], s.rows["ch2.on"] = "On", "On"
+		// 3 matching stale 2-ch full-rate frames so even 2-frame warm-up completes on them,
+		// then the real 1 GS/s 16384-sample frames begin.
+		s.rawStale = append([]RawRecord(nil), stale2Ch[:3]...)
+		var idx int
+		s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
+			rec := goodRecs[idx%len(goodRecs)]
+			idx++
+			rec.Seq = afterSeq + 1
+			return rec, nil
+		}
+		_, res, err := MeasureResponse(t.Context(), s, nil, 1, "", nil)
+		if err != nil {
+			t.Fatalf("MeasureResponse failed after stale 2-ch rate switch: %v", err)
+		}
+		if len(res.H) < 25 {
+			t.Errorf("got %d points, want >= 25", len(res.H))
+		}
+	})
+
+	t.Run("stale short full-rate frames before full length commits", func(t *testing.T) {
+		s := newFake()
+		s.rows["ch1.on"], s.rows["ch2.on"] = "On", "On"
+		s.rawStale = append([]RawRecord(nil), staleShort[:3]...)
+		var idx int
+		s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
+			rec := goodRecs[idx%len(goodRecs)]
+			idx++
+			rec.Seq = afterSeq + 1
+			return rec, nil
+		}
+		_, res, err := MeasureResponse(t.Context(), s, nil, 1, "", nil)
+		if err != nil {
+			t.Fatalf("MeasureResponse failed after stale short frames: %v", err)
+		}
+		if len(res.H) < 25 {
+			t.Errorf("got %d points, want >= 25", len(res.H))
+		}
+	})
+}
+
+// A 150 ppm source drift across 51 us CML+ records moves the 200 MHz harmonic
+// off the Hann main lobe; FitResponse must refuse it rather than fabricating
+// rolloff.
+// TRLC-LINKS: REQ-BRD-015
+func TestFitResponseRejectsDriftingSource(t *testing.T) {
+	const (
+		sampleS  = 1e-9
+		n        = 51024
+		count    = 24
+		baseF0   = 1.0e6
+		driftPPM = 150.0
+		vpp      = 150.0
+		noiseStd = 0.5
+	)
+	rng := rand.New(rand.NewPCG(11, 22))
+	recs := make([]RawRecord, count)
+	for r := range count {
+		f0 := baseF0 * (1 + driftPPM*1e-6*float64(r)/float64(count-1))
+		phi0 := rng.Float64() * 2 * math.Pi
+		samples := make([]float64, n)
+		for i := range samples {
+			samples[i] = 128 + rng.NormFloat64()*noiseStd
+		}
+		for m := 1; m <= 99; m += 2 {
+			w := 2 * math.Pi * float64(m) * f0 * sampleS
+			s := math.Sin(math.Pi * float64(m) * 0.5)
+			amp := (2 * vpp / (math.Pi * float64(m))) * s
+			sinD, cosD := math.Sincos(w)
+			sinP, cosP := math.Sincos(float64(m) * phi0)
+			for i := range n {
+				samples[i] += amp * cosP
+				cosP, sinP = cosP*cosD-sinP*sinD, sinP*cosD+cosP*sinD
+			}
+		}
+		recs[r] = RawRecord{Seq: uint64(r + 1), Samples: samples, SampleS: sampleS, FullRate: true}
+	}
+	if got, err := FitResponse(t.Context(), recs, analog.ResponseDfHz); err == nil {
+		t.Fatalf("accepted 150 ppm drifting source: %+v", got)
+	} else if !strings.Contains(strings.ToLower(err.Error()), "steady") {
+		t.Errorf("drift refusal %q does not mention steady", err.Error())
+	}
+}
+
+// A 5 MHz square on a low-bandwidth 6 MHz probe biases all harmonics upward
+// because h is normalised to |H(f0)|; FitResponse refuses when f3 < 5*f0 and
+// prompts a slower square (~f3/10), while 0.5 MHz succeeds accurately.
+// TRLC-LINKS: REQ-BRD-015
+func TestFitResponseRefusesFastSquareOnLowBW(t *testing.T) {
+	probe6M := func(f float64) float64 {
+		u := f / 6e6
+		return 1.0 / math.Sqrt(1.0+u*u)
+	}
+	recs5M := synthSquareRecords(16, 16384, 1e-9, 5.0e6, 0.5, 150, 128, 0.05, false, probe6M)
+	if got, err := FitResponse(t.Context(), recs5M, analog.ResponseDfHz); err == nil {
+		t.Fatalf("accepted 5 MHz square on 6 MHz probe (reported F3=%.1f MHz)", got.F3Hz/1e6)
+	} else if !strings.Contains(err.Error(), "use a slower square, about f3/10") {
+		t.Errorf("error %q does not contain 'use a slower square, about f3/10'", err.Error())
+	}
+
+	recs500k := synthSquareRecords(16, 16384, 1e-9, 0.5e6, 0.5, 150, 128, 0.05, false, probe6M)
+	got, err := FitResponse(t.Context(), recs500k, analog.ResponseDfHz)
+	if err != nil {
+		t.Fatalf("0.5 MHz square on 6 MHz probe refused: %v", err)
+	}
+	if math.Abs(got.F3Hz-6e6) > 1.0e6 {
+		t.Errorf("F3Hz = %.2f MHz, want ~6.0 MHz", got.F3Hz/1e6)
+	}
+}
+
+// Peak extra heap during a full run on 24 records of 51,024 samples stays
+// under 8 MiB (CML+ has a 56 MiB soft memory limit).
+// TRLC-LINKS: REQ-BRD-015
+func TestResponsePeakHeap(t *testing.T) {
+	if ResponseRecords != 24 {
+		t.Errorf("ResponseRecords = %d, want 24", ResponseRecords)
+	}
+	origSettle, origWait := ResponseSettle, ResponseFullRateWait
+	defer func() { ResponseSettle, ResponseFullRateWait = origSettle, origWait }()
+	ResponseSettle, ResponseFullRateWait = 0, 200*time.Millisecond
+
+	const (
+		n       = 51024
+		sampleS = 1e-9
+		f0      = 1.037e6
+		fc      = 100e6
+		limit   = 8 << 20
+	)
+	resp := func(f float64) float64 {
+		u := f / fc
+		return 1.0 / (1.0 + u*u)
+	}
+	// Pre-build a template record once so synthetic generation does not count
+	// against the measurement's own heap.
+	tmpl := synthSquareRecords(1, n, sampleS, f0, 0.5, 150, 128, 0.6, false, resp)[0]
+
+	s := newFake()
+	s.rows["ch1.on"], s.rows["ch2.on"] = "On", "On"
+
+	runtime.GC()
+	runtime.GC()
+	var baseMS, ms runtime.MemStats
+	runtime.ReadMemStats(&baseMS)
+	baseHeap := baseMS.HeapAlloc
+	var peakExtra uint64
+
+	s.rawFn = func(_ int, afterSeq uint64) (RawRecord, error) {
+		runtime.GC()
+		runtime.ReadMemStats(&ms)
+		if ms.HeapAlloc > baseHeap {
+			if extra := ms.HeapAlloc - baseHeap; extra > peakExtra {
+				peakExtra = extra
+			}
+		}
+		// Allocate a fresh slice per capture, matching HTTPScope.RawRecord.
+		buf := make([]float64, n)
+		copy(buf, tmpl.Samples)
+		return RawRecord{Seq: afterSeq + 1, Samples: buf, SampleS: sampleS, FullRate: true}, nil
+	}
+	if _, _, err := MeasureResponse(t.Context(), s, nil, 1, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("MeasureResponse peak extra live heap = %.2f MiB", float64(peakExtra)/(1<<20))
+	if peakExtra >= limit {
+		t.Errorf("MeasureResponse peak extra live heap = %.2f MiB, want < 8 MiB", float64(peakExtra)/(1<<20))
+	}
+
+	// Also verify FitResponse's own total allocations over 24 x 51,024 records.
+	recs := make([]RawRecord, 24)
+	for i := range recs {
+		recs[i] = RawRecord{Seq: uint64(i + 1), Samples: tmpl.Samples, SampleS: sampleS, FullRate: true}
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := FitResponse(t.Context(), recs, analog.ResponseDfHz); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	alloc := after.TotalAlloc - before.TotalAlloc
+	t.Logf("FitResponse total allocations = %.2f MiB", float64(alloc)/(1<<20))
+	if alloc >= limit {
+		t.Errorf("FitResponse total allocations = %.2f MiB, want < 8 MiB", float64(alloc)/(1<<20))
+	}
+}
+
+// cancelAfterCtx cancels deterministically once Err() has been polled limit times.
+type cancelAfterCtx struct {
+	context.Context
+	limit int
+	calls atomic.Int32
+}
+
+func (c *cancelAfterCtx) Err() error {
+	if int(c.calls.Add(1)) > c.limit {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+// FitResponse honours context cancellation immediately before starting and
+// mid-fit between harmonic blocks, and PUT /api/usercal rejects invalid h[0]
+// and unbounded f3_hz/source_hz.
+// TRLC-LINKS: REQ-BRD-015
+func TestFitResponseCancelAndPutBounds(t *testing.T) {
+	resp := func(f float64) float64 {
+		u := f / 100e6
+		return 1.0 / (1.0 + u*u)
+	}
+	recs := synthSquareRecords(8, 16384, 1e-9, 1.037e6, 0.5, 150, 128, 0.5, false, resp)
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := FitResponse(cancelled, recs, analog.ResponseDfHz); !errors.Is(err, context.Canceled) {
+		t.Errorf("pre-cancelled FitResponse err = %v, want context.Canceled", err)
+	}
+
+	midCtx := &cancelAfterCtx{Context: t.Context(), limit: 15}
+	if _, err := FitResponse(midCtx, recs, analog.ResponseDfHz); !errors.Is(err, context.Canceled) {
+		t.Errorf("mid-fit cancelled FitResponse err = %v, want context.Canceled", err)
+	}
+
+	svc := &Service{
+		Path:  filepath.Join(t.TempDir(), analog.UserCalFile("cml")),
+		Front: &fakeFront{},
+		Apply: func(*analog.UserCal) { t.Error("invalid usercal was applied") },
+	}
+	mux := http.NewServeMux()
+	for _, r := range svc.Routes() {
+		mux.HandleFunc(r.Pattern, r.Handler)
+	}
+	badBody := `{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[0.01,1,1,1,1,1,1,1],"f3_hz":1e300}]}`
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/usercal", strings.NewReader(badBody)))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("PUT /api/usercal with h[0]=0.01 and f3_hz=1e300: status %d %s, want 400", rec.Code, rec.Body)
+	}
+}
+
+// BenchmarkFitResponse times fitting 24 records of 51,024 samples at 1 GS/s
+// (the CML+ 5 us/div full-rate capture size).
+// TRLC-LINKS: REQ-BRD-015
+func BenchmarkFitResponse(b *testing.B) {
+	resp := func(f float64) float64 {
+		u := f / 100e6
+		return 1.0 / (1.0 + u*u)
+	}
+	tmpl := synthSquareRecords(1, 51024, 1e-9, 1.037e6, 0.5, 150, 128, 0.6, false, resp)[0]
+	recs := make([]RawRecord, 24)
+	for i := range recs {
+		recs[i] = RawRecord{Seq: uint64(i + 1), Samples: tmpl.Samples, SampleS: 1e-9, FullRate: true}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := FitResponse(b.Context(), recs, analog.ResponseDfHz); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

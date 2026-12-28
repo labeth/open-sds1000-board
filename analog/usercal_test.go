@@ -90,6 +90,12 @@ func TestUserCalRefusesFaults(t *testing.T) {
 		`{"response":[{"ch":1,"probe":0.5,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1]}]}`,
 		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1],"f3_hz":-1}]}`,
 		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1],"source_hz":-1}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[0.01,1,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[0.2,1,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1.01,1,1,1,1,1,1,1]}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1],"f3_hz":1e300}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1],"f3_hz":30e6}]}`,
+		`{"response":[{"ch":1,"probe":10,"df_hz":4e6,"h":[1,1,1,1,1,1,1,1],"source_hz":1.1e8}]}`,
 		`not json`,
 	} {
 		if _, err := ParseUserCal([]byte(bad)); err == nil {
@@ -371,6 +377,11 @@ func TestUserCalResponse(t *testing.T) {
 	}
 	if _, err := (*UserCal)(nil).WithResponse(ChannelResponse{Ch: 1, Probe: 1, DfHz: ResponseMaxDfHz, H: h64[:ResponseMinPoints]}); err != nil {
 		t.Errorf("8 points at 10 MHz step refused: %v", err)
+	}
+	hTol := append([]float64(nil), h64[:ResponseMinPoints]...)
+	hTol[0] = 1.0005
+	if _, err := (*UserCal)(nil).WithResponse(ChannelResponse{Ch: 1, Probe: 10, DfHz: ResponseDfHz, H: hTol, F3Hz: 28e6, SourceHz: 1e8}); err != nil {
+		t.Errorf("valid boundary h[0]/f3_hz/source_hz refused: %v", err)
 	}
 	h65 := append(append([]float64(nil), h64...), 1)
 	for _, bad := range []ChannelResponse{
